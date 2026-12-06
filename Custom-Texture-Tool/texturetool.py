@@ -13,6 +13,7 @@ import os
 import sys
 import threading
 import traceback
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "lib"))
@@ -24,10 +25,17 @@ from gamedisc import GameDisc, find_disc_from_settings  # noqa: E402
 from catalog import Catalog, rider_name, tag_name, item_label, KIND_FOLDERS  # noqa: E402
 from dds import write_dds, read_dds  # noqa: E402
 from models import ModelLibrary  # noqa: E402
+from viewer3d import VIEW_SETS  # noqa: E402
 from package import (build_package, write_package, read_package, safe_folder_name,  # noqa: E402
                      default_mods_folder, group_items, package_kind, summary, PackageError)
 
 TOOL_NAME = "OpenTricky Texture Tool"
+DEFAULT_LAYOUT = {
+    "geometry": "1240x800", "zoomed": False, "mode": "2d", "tree_right": False, "lists_left": False,
+    "two_windows": False, "stacked": False, "wireframe": False,
+    "views": [{"skin": "Default", "board": "Default"}, {"skin": "Back", "board": "Bottom"}],
+    "sashes": {"tree": 0.36, "lists": 0.2, "parts": 0.45, "windows": 0.5},
+}
 SETTINGS = os.path.join(HERE, "texturetool-settings.json")
 PICTURE_EXTS = (".png", ".dds", ".tga", ".bmp", ".jpg", ".jpeg")
 IMAGE_TYPES = [("Pictures", "*.png *.dds *.tga *.bmp *.jpg *.jpeg"), ("PNG", "*.png"), ("DDS", "*.dds"),
@@ -70,7 +78,20 @@ TIPS = {
               "(colour, normal map and gloss), your imported ones included. Drag with the left mouse "
               "button to turn it, the right (or middle) button to move it, the wheel to zoom. "
               "Click a part to select its texture.",
-    "views": "Look at the model from this side.",
+    "view_default": "Look at the model from its usual angle (a rider from the front and side, "
+                    "a board from above and the side), fitted to the window.",
+    "view_top": "Look straight down on the model (a board's deck, nose up).",
+    "view_bottom": "Look straight up at the model (a board's base, nose up).",
+    "windows": "Split View: two model windows, each with its own view (for example a board's deck and "
+               "its base). Single View: back to one. The button names what a click changes to.",
+    "orient": "With Split View: Vertical puts the two model windows one above the other, Horizontal side "
+              "by side. The button names what a click changes to.",
+    "view_front": "Look at the rider from the front.",
+    "view_back": "Look at the rider from behind.",
+    "view_left": "Look at the rider's left side.",
+    "view_right": "Look at the rider's right side.",
+    "shot": "Save what the 3D View shows as a PNG picture (both model windows in Split View), "
+            "with a see-through background: for your package's page, a post or the README.",
     "wire": "Draw the model's triangles over it (the selected part in orange).",
     "parts": "The pieces of the model. Click one to tick or untick it (show or hide it) and highlight it; "
              "double-click to select its picture on the left.",
@@ -311,11 +332,30 @@ def run_window(initial_disc):
             Tip(b, TIPS["package"])
             self.disc_label = ttk.Label(top, text="No game disc open", foreground="#555")
             self.disc_label.pack(side="left", padx=8)
+            self.tree_right = tk.BooleanVar(value=False)
+            self.lists_left = tk.BooleanVar(value=False)
+            self.sashes = dict(DEFAULT_LAYOUT["sashes"])
+            self._applying = False
+            self.placed = {"tree_right": False, "lists_left": False}   # where the panels are now
+            # Top right: 2D View / 3D View, and under them (3D View only) the screenshot.
+            modes = ttk.Frame(top)
+            modes.pack(side="right", anchor="n")
+            row = ttk.Frame(modes)
+            row.pack(anchor="e")
+            self.mode = tk.StringVar(value="2d")
+            self.back_to_3d = False         # left the 3D View for a UI picture: back on an outfit or board
+            for value, text in (("2d", "2D View"), ("3d", "3D View")):
+                b = ttk.Radiobutton(row, text=text, value=value, variable=self.mode, command=self.on_view_mode,
+                                    style="Box.TRadiobutton", width=9)
+                b.pack(side="left", padx=(4, 0))
+                Tip(b, TIPS["view" + value])
+            self.b_shot = ttk.Button(modes, text="Save a 3D Screenshot", command=self.save_screenshot)
+            Tip(self.b_shot, TIPS["shot"])
 
-            body = ttk.PanedWindow(root, orient="horizontal")
+            body = self.body = ttk.PanedWindow(root, orient="horizontal")
             body.pack(fill="both", expand=True, padx=8)
 
-            left = ttk.Frame(body)
+            left = self.left = ttk.Frame(body)
             self.tree = ttk.Treeview(left, columns=("size", "format"), selectmode="browse")
             self.tree.heading("#0", text="Texture")
             self.tree.heading("size", text="Size")
@@ -333,15 +373,9 @@ def run_window(initial_disc):
             Tip(self.tree, TIPS["tree"])
             body.add(left, weight=1)
 
-            right = ttk.Frame(body, padding=(8, 0))
+            right = self.right = ttk.Frame(body, padding=(8, 0))
             viewbar = ttk.Frame(right)
             viewbar.pack(fill="x", pady=(0, 4))
-            self.mode = tk.StringVar(value="2d")
-            for value, text in (("3d", "3D View"), ("2d", "2D View")):
-                b = ttk.Radiobutton(viewbar, text=text, value=value, variable=self.mode, command=self.switch_view,
-                                    style="Toolbutton", width=9)
-                b.pack(side="right", padx=(4, 0))
-                Tip(b, TIPS["view" + value])
             self.view_title = ttk.Label(viewbar, text="", foreground="#555")
             self.view_title.pack(side="left")
             self.stage = ttk.Frame(right)
@@ -350,7 +384,6 @@ def run_window(initial_disc):
             self.canvas.pack(fill="both", expand=True)
             self.canvas.bind("<Configure>", lambda e: self.show())
             self.models = None
-            self.view3d = None
             self.scene_key = None
             self.scenes = {}
             self.part_rows = {}
@@ -376,26 +409,24 @@ def run_window(initial_disc):
             Tip(self.name_entry, TIPS["name"])
             Tip(self.name_label, TIPS["name"])
 
-            row = ttk.Frame(right)
-            row.pack(fill="x", pady=(6, 2))
-            self.b_png = ttk.Button(row, text="Export PNG...", command=lambda: self.export(".png"))
-            self.b_dds = ttk.Button(row, text="Export DDS...", command=lambda: self.export(".dds"))
-            self.b_all = ttk.Button(row, text="Export all here...", command=self.export_many)
-            for b, tip in ((self.b_png, "png"), (self.b_dds, "dds"), (self.b_all, "all")):
-                b.pack(side="left", padx=(0, 6))
+            grid = ttk.Frame(right)            # two rows of three, all the same width, in line
+            grid.pack(anchor="w", pady=(6, 4))
+            self.b_png = ttk.Button(grid, text="Export PNG...", command=lambda: self.export(".png"))
+            self.b_dds = ttk.Button(grid, text="Export DDS...", command=lambda: self.export(".dds"))
+            self.b_all = ttk.Button(grid, text="Export all here...", command=self.export_many)
+            self.b_imp = ttk.Button(grid, text="Import...", command=self.do_import)
+            self.b_dir = ttk.Button(grid, text="Import folder...", command=self.import_folder)
+            self.b_rev = ttk.Button(grid, text="Undo import", command=self.revert)
+            for n, (b, tip) in enumerate(((self.b_png, "png"), (self.b_dds, "dds"), (self.b_all, "all"),
+                                          (self.b_imp, "import"), (self.b_dir, "folder"), (self.b_rev, "undo"))):
+                b.grid(row=n // 3, column=n % 3, sticky="ew", padx=(0, 6), pady=(0, 4))
                 Tip(b, TIPS[tip])
-            row = ttk.Frame(right)
-            row.pack(fill="x", pady=(2, 4))
-            self.b_imp = ttk.Button(row, text="Import...", command=self.do_import)
-            self.b_dir = ttk.Button(row, text="Import folder...", command=self.import_folder)
-            self.b_rev = ttk.Button(row, text="Undo import", command=self.revert)
-            for b, tip in ((self.b_imp, "import"), (self.b_dir, "folder"), (self.b_rev, "undo")):
-                b.pack(side="left", padx=(0, 6))
-                Tip(b, TIPS[tip])
+            for c in range(3):
+                grid.columnconfigure(c, uniform="buttons", minsize=130)
             body.add(right, weight=2)
 
             bottom = ttk.Frame(root, padding=(8, 6))
-            bottom.pack(fill="x")
+            bottom.pack(fill="x", side="bottom", before=body)     # always on show, however small the window
             self.status = ttk.Label(bottom, text="")
             self.status.pack(side="left")
             b = ttk.Button(bottom, text="Save As...", command=self.save_as)
@@ -407,6 +438,8 @@ def run_window(initial_disc):
 
             self.update_buttons()
             self.update_status()
+            root.protocol("WM_DELETE_WINDOW", self.on_close)
+            self.apply_layout(self.settings.get("layout") or DEFAULT_LAYOUT)
             disc = initial_disc or self.settings.get("disc") or find_disc_from_settings(HERE)
             if disc and os.path.exists(disc):
                 root.after(100, lambda: self.load_disc(disc))
@@ -538,6 +571,15 @@ def run_window(initial_disc):
                 n = self.node.get(c)
                 if n and n[0] == "tex":
                     self.tree.item(c, tags=("changed",) if n[2] in changed else ())
+            # Every folder above it (outfit, rider, Skins / Boards / UI, an archive)
+            # is orange while anything inside it is changed.
+            p = self.tree.parent(item)
+            while p:
+                n = self.node.get(p)
+                if n and n[0] == "group":
+                    on = any(self.edits.get(t) for t in n[1])
+                    self.tree.item(p, tags=("changed",) if on else ())
+                p = self.tree.parent(p)
 
         def on_select(self, _e=None):
             sel = self.tree.selection()
@@ -555,13 +597,37 @@ def run_window(initial_disc):
             self.show()
             self.update_buttons()
             self.update_name()
-            if self.mode.get() == "3d":
+            # UI pictures have no 3D model: the 2D View comes back on its own, and
+            # the 3D View again when an outfit or a board is picked after them.
+            ui = self.selection_is_ui()
+            if ui and self.mode.get() == "3d":
+                self.back_to_3d = True
+                self.mode.set("2d")
+                self.switch_view()
+            elif ui is False and self.back_to_3d and self.mode.get() == "2d":
+                self.back_to_3d = False
+                self.mode.set("3d")
+                self.switch_view()
+            elif self.mode.get() == "3d":
                 self.update_3d()
+
+        def selection_is_ui(self):
+            """True: UI pictures only; False: an outfit's or a board's; None: neither
+            (nothing, or a mix such as the top of the list)."""
+            if not self.catalog or not self.current:
+                return None
+            if self.current[0] == "group":
+                kinds = {self.catalog.ref(t).kind for t in self.current[1] if self.catalog.ref(t)}
+            else:
+                ref = self.catalog.ref(self.current[0])
+                kinds = {ref.kind} if ref else set()
+            if kinds == {"ui"}:
+                return True
+            return False if kinds and "ui" not in kinds else None
 
         def on_original(self):
             self.show()
-            if self.view3d is not None and self.mode.get() == "3d":
-                self.view3d.pictures_changed()
+            self.views_changed()
 
         def selected_ref(self):
             if self.current and self.current[0] != "group":
@@ -701,88 +767,225 @@ def run_window(initial_disc):
             self.show()
             self.update_buttons()
             self.update_status()
-            if self.view3d is not None and self.mode.get() == "3d":
-                self.view3d.pictures_changed()
+            self.views_changed()
 
         # ---- the 3D view --------------------------------------------------------------
         def build_3d(self):
-            """The 3D view's frame (shown by switch_view): the model, its view buttons,
-            and the lists of its parts and pictures."""
+            """The 3D view's frame (shown by switch_view): one or two model windows,
+            each with its own Default / Top / Bottom view, and the lists of the
+            model's parts and pictures. Every divider can be dragged."""
             f = self.frame3d = ttk.Frame(self.stage)
             bar = ttk.Frame(f)
             bar.pack(fill="x", pady=(0, 4))
-            self.view_buttons = []
-            for name in ("Front", "Back", "Left", "Right", "Top", "3/4"):
-                b = ttk.Button(bar, text=name, width=6, command=lambda n=name: self.view3d and self.view3d.set_view(n))
-                b.pack(side="left", padx=(0, 3))
-                Tip(b, TIPS["views"])
-                self.view_buttons.append(b)
+            self.two_windows = tk.BooleanVar(value=False)
+            self.stacked = tk.BooleanVar(value=False)
+            # Two buttons, each naming what a click changes to.
+            self.b_split = ttk.Button(bar, width=12, command=lambda: self.flip(self.two_windows, self.on_two_windows))
+            self.b_split.pack(side="left", padx=(0, 4))
+            Tip(self.b_split, TIPS["windows"])
+            self.b_orient = ttk.Button(bar, width=12, command=lambda: self.flip(self.stacked, self.on_stacked))
+            self.b_orient.pack(side="left", padx=(0, 4))
+            Tip(self.b_orient, TIPS["orient"])
             self.wire = tk.BooleanVar(value=False)
             c = ttk.Checkbutton(bar, text="Wireframe", variable=self.wire, command=self.on_wire)
             c.pack(side="left", padx=(8, 0))
             Tip(c, TIPS["wire"])
-            split = ttk.PanedWindow(f, orient="horizontal")
-            split.pack(fill="both", expand=True)
-            self.gl_holder = tk.Frame(split, background="#2a2a2b")
-            split.add(self.gl_holder, weight=4)
-            side = ttk.Frame(split)
-            split.add(side, weight=1)
-            ttk.Label(side, text="Parts").pack(anchor="w")
-            self.parts_list = ttk.Treeview(side, show="tree", selectmode="browse", height=8)
+
+            self.split3d = ttk.PanedWindow(f, orient="horizontal")
+            self.split3d.pack(fill="both", expand=True)
+            self.views_host = ttk.Frame(self.split3d)
+            self.views_split = {o: ttk.PanedWindow(self.views_host, orient=o) for o in ("horizontal", "vertical")}
+            self.views_split["horizontal"].pack(fill="both", expand=True)
+            self.side = ttk.Frame(self.split3d)
+            self.side_split = ttk.PanedWindow(self.side, orient="vertical")
+            self.side_split.pack(fill="both", expand=True)
+            box = ttk.Frame(self.side_split)
+            ttk.Label(box, text="Parts").pack(anchor="w")
+            self.parts_list = ttk.Treeview(box, show="tree", selectmode="browse", height=8)
             self.parts_list.pack(fill="both", expand=True)
             self.parts_list.bind("<ButtonRelease-1>", self.on_part_click)
             self.parts_list.bind("<Double-1>", self.on_part_double)
             Tip(self.parts_list, TIPS["parts"])
-            ttk.Label(side, text="Pictures").pack(anchor="w", pady=(6, 0))
-            self.tex_list = ttk.Treeview(side, show="tree", selectmode="browse", height=8)
+            self.side_split.add(box, weight=1)
+            box = ttk.Frame(self.side_split)
+            ttk.Label(box, text="Pictures").pack(anchor="w", pady=(4, 0))
+            self.tex_list = ttk.Treeview(box, show="tree", selectmode="browse", height=8)
             self.tex_list.pack(fill="both", expand=True)
             self.tex_list.bind("<ButtonRelease-1>", self.on_tex_click)
             self.tex_list.bind("<Double-1>", self.on_tex_double)
             Tip(self.tex_list, TIPS["textures3d"])
-            self.gl_message = tk.Label(self.gl_holder, text="", background="#2a2a2b", foreground="#ccc",
-                                       justify="center", wraplength=420)
+            self.side_split.add(box, weight=1)
+            self.hidden_textures = set()        # (target, tag) shown off, in every window
+            self.panes = [self.make_pane({"skin": "Default", "board": "Default"}),
+                          self.make_pane({"skin": "Back", "board": "Bottom"})]
+            self.place_3d()
 
-        def make_view(self):
-            """The OpenGL view, made the first time it is shown; None (and a message)
-            when OpenGL cannot be used here."""
-            if self.view3d is not None:
-                return self.view3d
+        def make_pane(self, names):
+            """One model window: its view buttons over it (a rider's or a board's)."""
+            p = types.SimpleNamespace(view=None, scene=None, kind=None, buttons=[], last_kind=None, cams={},
+                                      kind_var={})
+            p.names = dict(names)               # its view of a rider and of a board
+            p.frame = ttk.Frame(self.views_host)
+            row = ttk.Frame(p.frame)
+            row.pack(fill="x", pady=(0, 3))
+            p.head = ttk.Frame(row)
+            p.head.pack(side="left")
+            p.var = tk.StringVar()
+            self.pane_kind(p, "skin")
+            p.holder = tk.Frame(p.frame, background="#2a2a2b", width=200, height=160)
+            p.holder.pack(fill="both", expand=True)
+            p.message = tk.Label(p.holder, text="", background="#2a2a2b", foreground="#ccc",
+                                 justify="center", wraplength=380)
+            return p
+
+        def pane_kind(self, p, kind):
+            """A rider gets Default / Front / Back / Left / Right, a board Default / Top / Bottom."""
+            if p.kind == kind:
+                return
+            if p.kind:
+                p.kind_var[p.kind] = p.var.get()     # the lit button (none when turned by hand)
+            p.kind = kind
+            for b in p.buttons:
+                b.destroy()
+            p.buttons = []
+            # In a grid of equal columns that may shrink: all the buttons stay on show
+            # (narrower) when the window is narrow.
+            for c in range(6):
+                p.head.columnconfigure(c, weight=0, uniform="")
+            for c in range(len(VIEW_SETS[kind])):
+                p.head.columnconfigure(c, weight=1, uniform="views")
+            for n, name in enumerate(VIEW_SETS[kind]):
+                b = ttk.Radiobutton(p.head, text=name, value=name, variable=p.var, style="View.TRadiobutton", width=-6,
+                                    command=lambda p=p, n=name: self.on_view_button(p, n))
+                b.grid(row=0, column=n, sticky="ew", padx=(0, 2))
+                Tip(b, TIPS["view_" + name.lower()])
+                p.buttons.append(b)
+            if p.names.get(kind) not in VIEW_SETS[kind]:
+                p.names[kind] = "Default"
+            p.var.set(p.names[kind])
+
+        def on_view_button(self, p, name):
+            p.names[p.kind] = name
+            if p.view is not None:
+                p.view.set_view(name)
+
+        def place_3d(self, arrange_only=False):
+            """Puts the windows and the lists in place (only what
+            moved is taken out and put back, so the dividers stay where they are)."""
+            order = [(self.side, 1), (self.views_host, 4)]
+            if not self.lists_left.get():
+                order.reverse()
+            if [str(w) for w in self.split3d.panes()] != [str(w) for w, _ in order]:
+                for w in self.split3d.panes():
+                    self.split3d.forget(w)
+                for w, weight in order:
+                    self.split3d.add(w, weight=weight)
+            self.placed["lists_left"] = self.lists_left.get()
+            if arrange_only:
+                return
+            orient = "vertical" if self.stacked.get() else "horizontal"
+            count = 2 if self.two_windows.get() else 1
+            want = [p.frame for p in self.panes[:count]]
+            pw = self.views_split[orient]
+            if not pw.winfo_ismapped() or [str(w) for w in pw.panes()] != [str(w) for w in want]:
+                for other in self.views_split.values():
+                    for w in other.panes():
+                        other.forget(w)
+                    other.pack_forget()
+                pw.pack(fill="both", expand=True)
+                for w in want:
+                    pw.add(w, weight=1)
+            self.b_split.config(text="Single View" if count == 2 else "Split View")
+            self.b_orient.config(text="Horizontal" if self.stacked.get() else "Vertical")
+            self.b_orient.state(["!disabled"] if count == 2 else ["disabled"])   # only with two views
+            if self.mode.get() == "3d" and not self._applying:
+                self.root.update_idletasks()
+                self.update_3d()
+
+        def flip(self, var, then):
+            var.set(not var.get())
+            then()
+
+        def on_two_windows(self):
+            self.remember_sashes()
+            self.place_3d()
+            self.sashes["windows"] = 0.5
+            self.root.after(30, self.apply_sashes)
+
+        def on_stacked(self):
+            self.remember_sashes()
+            self.place_3d()
+            self.sashes["windows"] = 0.5
+            self.root.after(30, self.apply_sashes)
+
+        def shown_panes(self):
+            return self.panes[:2 if self.two_windows.get() else 1]
+
+        def live_views(self):
+            return [p.view for p in self.shown_panes() if p.view is not None and not p.view.error]
+
+        def views_changed(self):
+            """The pictures may have changed: every window wears them again."""
+            if self.mode.get() == "3d":
+                for v in self.live_views():
+                    v.pictures_changed()
+
+        def pane_message(self, p, text):
+            if p.view is not None:
+                p.view.pack_forget()
+            p.message.config(text=text)
+            p.message.place(relx=0.5, rely=0.5, anchor="center")
+
+        def make_view(self, p):
+            """A window's OpenGL view, made the first time it is shown; None (and a
+            message) when OpenGL cannot be used here."""
+            if p.view is not None:
+                return p.view
             import viewer3d
             if viewer3d.GL_ERROR:
-                self.gl_message.config(text="The 3D view needs PyOpenGL and pyopengltk.\n\n"
-                                            "Start the tool with texture-tool.cmd to install them, or run:\n"
-                                            "python -m pip install PyOpenGL pyopengltk\n\n(%s)" % viewer3d.GL_ERROR)
-                self.gl_message.place(relx=0.5, rely=0.5, anchor="center")
+                self.pane_message(p, "The 3D view needs PyOpenGL and pyopengltk.\n\n"
+                                     "Start the tool with texture-tool.cmd to install them, or run:\n"
+                                     "python -m pip install PyOpenGL pyopengltk\n\n(%s)" % viewer3d.GL_ERROR)
                 return None
-            self.view3d = viewer3d.ModelView(self.gl_holder, on_pick=self.on_pick, on_error=self.on_gl_error,
-                                             width=520, height=420)
-            self.view3d.pack(fill="both", expand=True)
-            self.view3d.wireframe = self.wire.get()
-            return self.view3d
+            v = p.view = viewer3d.ModelView(p.holder, on_pick=self.on_pick,
+                                            on_error=lambda msg, p=p: self.on_gl_error(p, msg),
+                                            width=200, height=120)
+            v.hidden_textures = self.hidden_textures
+            v.wireframe = self.wire.get()
+            v.view_name = p.names[p.kind]
+            v.on_turn = lambda p=p: p.var.set("")      # turned by hand: no view button is lit
+            return v
 
-        def on_gl_error(self, msg):
-            if self.view3d is not None:
-                self.view3d.pack_forget()
-            self.gl_message.config(text="The 3D view cannot be shown on this computer.\n\n%s\n\n"
-                                        "Updating the graphics driver usually helps. The 2D view works as before." % msg)
-            self.gl_message.place(relx=0.5, rely=0.5, anchor="center")
+        def on_gl_error(self, p, msg):
+            self.pane_message(p, "The 3D view cannot be shown on this computer.\n\n%s\n\n"
+                                 "Updating the graphics driver usually helps. The 2D view works as before." % msg)
+
+        def on_view_mode(self):
+            self.back_to_3d = False         # chosen by hand
+            self.switch_view()
 
         def switch_view(self):
             if self.mode.get() == "3d":
+                self.b_shot.pack(anchor="e", padx=(4, 0), pady=(4, 0), fill="x")
                 self.canvas.pack_forget()
                 self.frame3d.pack(fill="both", expand=True)
                 self.root.update_idletasks()
+                self.apply_sashes()
                 self.update_3d()
             else:
+                if not self._applying:
+                    self.remember_sashes()
                 self.frame3d.pack_forget()
+                self.b_shot.pack_forget()
                 self.canvas.pack(fill="both", expand=True)
                 self.view_title.config(text="")
                 self.show()
 
         def on_wire(self):
-            if self.view3d is not None:
-                self.view3d.wireframe = self.wire.get()
-                self.view3d.refresh()
+            for p in self.panes:
+                if p.view is not None:
+                    p.view.wireframe = self.wire.get()
+                    p.view.refresh()
 
         def scene_ref(self):
             """The texture bank whose model is shown: the selected one, or the only
@@ -810,7 +1013,6 @@ def run_window(initial_disc):
             return None
 
         def update_3d(self):
-            view = self.make_view()
             ref = self.scene_ref() if self.catalog else None
             if ref is None or ref.kind == "ui":
                 key, scene, why = None, None, ("Open your SSX Tricky Xbox disc image to start." if not self.catalog
@@ -829,29 +1031,46 @@ def run_window(initial_disc):
                         self.root.config(cursor="")
                 scene, why = self.scenes[key]
             self.view_title.config(text=scene.title if scene else "")
-            for b in self.view_buttons:
-                b.state(["!disabled"] if scene else ["disabled"])
-            if view is None:
-                return
-            if scene is None:
-                view.pack_forget()
-                self.gl_message.config(text=why)
-                self.gl_message.place(relx=0.5, rely=0.5, anchor="center")
-                self.scene_key = None
-                self.fill_3d_lists(None)
-                return
-            if view.error:
-                self.on_gl_error(view.error)
-                return
-            self.gl_message.place_forget()
-            if not view.winfo_ismapped():
-                view.pack(fill="both", expand=True)
-            if key != self.scene_key:
+            if self.scene_key != key:
                 self.scene_key = key
-                view.set_scene(scene, self.picture3d)
                 self.fill_3d_lists(scene)
-            else:
-                view.pictures_changed()
+            for p in self.shown_panes():
+                if scene:
+                    self.pane_kind(p, scene.kind)
+                for b in p.buttons:
+                    b.state(["!disabled"] if scene else ["disabled"])
+                view = self.make_view(p)
+                if view is None:
+                    continue
+                if scene is None:
+                    p.scene = None
+                    self.pane_message(p, why)
+                    continue
+                if view.error:
+                    self.on_gl_error(p, view.error)
+                    continue
+                p.message.place_forget()
+                if not view.winfo_ismapped():
+                    view.pack(fill="both", expand=True)
+                if p.scene is not scene:
+                    # Another outfit or board of the same kind: the camera stays where
+                    # it was (turned, zoomed, moved). A rider after a board (or the
+                    # other way) starts from the window's own view.
+                    # (Each kind's camera is kept for when that kind comes back.)
+                    if p.last_kind and p.last_kind != scene.kind:
+                        p.cams[p.last_kind] = view.get_camera()
+                    keep = p.last_kind == scene.kind
+                    back = None if keep else p.cams.get(scene.kind)
+                    p.scene, p.last_kind = scene, scene.kind
+                    if not keep and not back:
+                        p.var.set(p.names[scene.kind])
+                        view.view_name = p.names[scene.kind]
+                    view.set_scene(scene, self.picture3d, keep_view=keep)
+                    if back:
+                        view.set_camera(back)
+                        p.var.set(p.kind_var.get(scene.kind, ""))
+                else:
+                    view.pictures_changed()
 
         def fill_3d_lists(self, scene):
             self.parts_list.delete(*self.parts_list.get_children())
@@ -860,24 +1079,27 @@ def run_window(initial_disc):
             if not scene:
                 return
             for part in scene.parts:
-                row = self.parts_list.insert("", "end", text=("\u2611 " if part.shown else "\u2610 ") + part.label)
+                row = self.parts_list.insert("", "end", text=("☑ " if part.shown else "☐ ") + part.label)
                 self.part_rows[row] = part
-            hidden = self.view3d.hidden_textures if self.view3d else set()
+            hidden = self.hidden_textures
             for key in scene.texture_keys():
                 target, tag = key
                 label = "%s  (%s)" % (tag_name(tag), self.catalog.ref(target).file_name)
-                row = self.tex_list.insert("", "end", text=("\u2610 " if key in hidden else "\u2611 ") + label)
+                row = self.tex_list.insert("", "end", text=("☐ " if key in hidden else "☑ ") + label)
                 self.tex_rows[row] = (key, label)
 
         def on_part_click(self, e):
             row = self.parts_list.identify_row(e.y)
             part = self.part_rows.get(row)
-            if not part or not self.view3d:
+            if not part:
                 return
             if e.x < 40:                         # on its box: shown / hidden
                 part.shown = not part.shown
-                self.parts_list.item(row, text=("\u2611 " if part.shown else "\u2610 ") + part.label)
-            self.view3d.select(part)
+                self.parts_list.item(row, text=("☑ " if part.shown else "☐ ") + part.label)
+            for v in self.live_views():
+                v.selected = part
+                v.parts_changed()
+
 
         def on_part_double(self, e):
             part = self.part_rows.get(self.parts_list.identify_row(e.y))
@@ -886,16 +1108,17 @@ def run_window(initial_disc):
 
         def on_tex_click(self, e):
             row = self.tex_list.identify_row(e.y)
-            if row not in self.tex_rows or not self.view3d or e.x >= 40:
+            if row not in self.tex_rows or e.x >= 40:
                 return
             key, label = self.tex_rows[row]
-            hidden = self.view3d.hidden_textures
+            hidden = self.hidden_textures
             if key in hidden:
                 hidden.discard(key)
             else:
                 hidden.add(key)
             self.tex_list.item(row, text=("\u2610 " if key in hidden else "\u2611 ") + label)
-            self.view3d.refresh()
+            for v in self.live_views():
+                v.refresh()
 
         def on_tex_double(self, e):
             row = self.tex_list.identify_row(e.y)
@@ -903,7 +1126,10 @@ def run_window(initial_disc):
                 self.select_texture(*self.tex_rows[row][0])
 
         def on_pick(self, part):
-            """A click on the model: its part is highlighted and its picture selected."""
+            """A click on the model: its part is selected in the list (and in every
+            window's wireframe) and its picture on the left."""
+            for v in self.live_views():
+                v.select(part)
             for row, p in self.part_rows.items():
                 if p is part:
                     self.parts_list.selection_set(row)
@@ -930,6 +1156,189 @@ def run_window(initial_disc):
                     self.tree.selection_set(c)
                     self.tree.see(c)
                     return
+
+        # ---- the layout ---------------------------------------------------------------------
+        # How the window is laid out (its size, 2D or 3D, the 3D windows and their
+        # views, where every divider is) is kept when the tool is closed and is
+        # back the next time.
+        def fraction(self, pw):
+            horizontal = str(pw.cget("orient")) == "horizontal"
+            size = pw.winfo_width() if horizontal else pw.winfo_height()
+            if size <= 1 or len(pw.panes()) < 2:
+                return None
+            return max(0.05, min(0.95, pw.sashpos(0) / size))
+
+        def set_fraction(self, pw, frac):
+            horizontal = str(pw.cget("orient")) == "horizontal"
+            size = pw.winfo_width() if horizontal else pw.winfo_height()
+            if size > 1 and len(pw.panes()) >= 2 and frac is not None:
+                pw.sashpos(0, int(size * max(0.05, min(0.95, frac))))
+
+        def remember_sashes(self):
+            """Where the dividers are now (those on show)."""
+            f = self.fraction(self.body)
+            if f is not None:
+                self.sashes["tree"] = 1 - f if self.placed["tree_right"] else f
+            if self.mode.get() == "3d" and self.frame3d.winfo_ismapped():
+                f = self.fraction(self.split3d)
+                if f is not None:
+                    self.sashes["lists"] = f if self.placed["lists_left"] else 1 - f
+                f = self.fraction(self.side_split)
+                if f is not None:
+                    self.sashes["parts"] = f
+                if self.two_windows.get():
+                    f = self.fraction(self.views_split["vertical" if self.stacked.get() else "horizontal"])
+                    if f is not None:
+                        self.sashes["windows"] = f
+
+        def apply_sashes(self):
+            self.root.update_idletasks()
+            s = self.sashes
+            if "tree" in s:
+                self.set_fraction(self.body, 1 - s["tree"] if self.tree_right.get() else s["tree"])
+            if self.mode.get() == "3d":
+                if "lists" in s:
+                    self.set_fraction(self.split3d, s["lists"] if self.lists_left.get() else 1 - s["lists"])
+                if "parts" in s:
+                    self.set_fraction(self.side_split, s["parts"])
+                if "windows" in s and self.two_windows.get():
+                    self.set_fraction(self.views_split["vertical" if self.stacked.get() else "horizontal"],
+                                      s["windows"])
+
+        def capture_layout(self):
+            self.remember_sashes()
+            zoomed = False
+            try:
+                zoomed = self.root.state() == "zoomed" or bool(self.root.attributes("-zoomed"))
+            except tk.TclError:
+                pass
+            if not zoomed:
+                self.normal_geometry = self.root.geometry()
+            return {
+                "geometry": getattr(self, "normal_geometry", None) or self.root.geometry(),
+                "zoomed": zoomed,
+                "mode": self.mode.get(),
+                "tree_right": self.tree_right.get(),
+                "lists_left": self.lists_left.get(),
+                "two_windows": self.two_windows.get(),
+                "stacked": self.stacked.get(),
+                "views": [dict(p.names) for p in self.panes],
+                "wireframe": self.wire.get(),
+                "sashes": dict(self.sashes),
+            }
+
+        def apply_layout(self, layout):
+            L = dict(DEFAULT_LAYOUT)
+            L.update(layout or {})
+            try:
+                if sys.platform == "win32":
+                    self.root.state("normal")
+                else:
+                    self.root.attributes("-zoomed", False)
+                if L.get("geometry"):
+                    self.root.geometry(L["geometry"])
+                    self.normal_geometry = L["geometry"]
+                if L.get("zoomed"):
+                    if sys.platform == "win32":
+                        self.root.state("zoomed")
+                    else:
+                        self.root.attributes("-zoomed", True)
+            except tk.TclError:
+                pass
+            self.tree_right.set(False)          # (the panels' sides are not offered any more)
+            self.lists_left.set(False)
+            self.two_windows.set(bool(L.get("two_windows")))
+            self.stacked.set(bool(L.get("stacked")))
+            self.wire.set(bool(L.get("wireframe")))
+            for p, names in zip(self.panes, L.get("views") or []):
+                if not isinstance(names, dict):    # an older layout: one name for both
+                    names = {"skin": names, "board": names}
+                for kind in ("skin", "board"):
+                    if names.get(kind) in VIEW_SETS[kind]:
+                        p.names[kind] = names[kind]
+                p.var.set(p.names[p.kind])
+                if p.view is not None:
+                    p.view.view_name = p.names[p.kind]
+                    if p.view.scene:
+                        p.view.set_view(p.view.view_name)
+            self.on_wire()
+            for w in self.body.panes():
+                self.body.forget(w)
+            order = ((self.left, 1), (self.right, 2))
+            for w, weight in (order[::-1] if self.tree_right.get() else order):
+                self.body.add(w, weight=weight)
+            self.placed["tree_right"] = self.tree_right.get()
+            mode = L.get("mode") if L.get("mode") in ("2d", "3d") else "2d"
+            self.mode.set(mode)
+            self._applying = True               # the dividers move while the panels go in: not remembered
+            try:
+                self.place_3d()
+                self.switch_view()
+            finally:
+                self._applying = False
+            self.sashes = dict(DEFAULT_LAYOUT["sashes"])
+            self.sashes.update(L.get("sashes") or {})
+            self.root.after(150, self.apply_sashes)
+
+        def on_close(self):
+            try:
+                self.settings["layout"] = self.capture_layout()
+                save_settings(self.settings)
+            finally:
+                self.root.destroy()
+
+        def save_screenshot(self):
+            """The 3D View as a PNG with a see-through background: each window's
+            model cut to its size, the two of a Split View side by side or one
+            above the other, as they are shown."""
+            shots = []
+            for p in self.shown_panes():
+                if p.view is None or p.view.error or not p.view.scene:
+                    continue
+                a = p.view.screenshot_rgba()
+                if a is None:
+                    continue
+                ys, xs = np.nonzero(a[..., 3] > 0)
+                if len(xs):
+                    m = 12
+                    a = a[max(0, ys.min() - m):ys.max() + m + 1, max(0, xs.min() - m):xs.max() + m + 1]
+                shots.append(a)
+            if not shots:
+                messagebox.showinfo(TOOL_NAME, "There is no model on show to save: pick an outfit's or a board's "
+                                               "texture on the left.")
+                return
+            if len(shots) == 1:
+                pic = shots[0]
+            elif self.stacked.get():
+                w = max(a.shape[1] for a in shots)
+                pic = np.zeros((sum(a.shape[0] for a in shots), w, 4), np.uint8)
+                y = 0
+                for a in shots:
+                    x = (w - a.shape[1]) // 2
+                    pic[y:y + a.shape[0], x:x + a.shape[1]] = a
+                    y += a.shape[0]
+            else:
+                h = max(a.shape[0] for a in shots)
+                pic = np.zeros((h, sum(a.shape[1] for a in shots), 4), np.uint8)
+                x = 0
+                for a in shots:
+                    y = (h - a.shape[0]) // 2
+                    pic[y:y + a.shape[0], x:x + a.shape[1]] = a
+                    x += a.shape[1]
+            title = self.view_title.cget("text") or "model"
+            name = "".join(c if c.isalnum() or c in " -_()'," else "_" for c in title).strip() or "model"
+            path = filedialog.asksaveasfilename(
+                title="Save a 3D screenshot", initialdir=self.last_dir("shot_dir"), initialfile=name + ".png",
+                defaultextension=".png", filetypes=[("PNG", "*.png")])
+            if not path:
+                return
+            try:
+                Image.fromarray(pic, "RGBA").save(path)
+            except OSError as e:
+                messagebox.showerror(TOOL_NAME, "The screenshot could not be saved:\n%s" % e)
+                return
+            self.remember("shot_dir", os.path.dirname(path))
+            self.status.config(text="Screenshot saved: %s" % os.path.basename(path))
 
         # ---- export / import -------------------------------------------------------------
         def last_dir(self, key):
@@ -1133,6 +1542,24 @@ def run_window(initial_disc):
         ttk.Style().theme_use("vista" if sys.platform == "win32" else "clam")
     except tk.TclError:
         pass
+    # Toggles (2D / 3D View, Default / Top / Bottom...) drawn as ordinary buttons,
+    # the one that is on in bold blue.
+    from tkinter import font as tkfont
+    style = ttk.Style()
+    style.layout("Box.TRadiobutton", style.layout("TButton"))
+    style.layout("Box.TCheckbutton", style.layout("TButton"))
+    style.layout("View.TRadiobutton", style.layout("TButton"))
+    root.bold_font = tkfont.nametofont("TkDefaultFont").copy()
+    root.bold_font.configure(weight="bold")
+    for name in ("Box.TRadiobutton", "Box.TCheckbutton", "View.TRadiobutton"):
+        style.configure(name, **{k: v for k, v in (style.configure("TButton") or {}).items()})
+        style.configure(name, anchor="center")
+        maps = {k: list(v) for k, v in (style.map("TButton") or {}).items()}
+        maps["foreground"] = [("disabled", "#999"), ("selected", "#0a58b8")] + maps.get("foreground", [])
+        maps["background"] = [("selected", "!disabled", "#d6e6f7")] + maps.get("background", [])
+        maps["font"] = [("selected", root.bold_font)]
+        style.map(name, **maps)
+    style.configure("View.TRadiobutton", padding=(4, 3))     # five fit over a half-width window
     App(root)
     root.mainloop()
 

@@ -23,6 +23,11 @@ from catalog import rider_name, tag_name
 MODEL_ARCHIVES = ("data/char/mdlxbx.big", "data/char/brdxbx.big")
 BOARD_SHAPES = {"Alpine": "Al", "BX": "Bx", "Freestyle": "Fr"}
 MODEL_FILE_RIDER = {"mmm": "zz_mmm"}
+# Anette and Mallora have no models of their own: their pictures were made for
+# these riders' (and their boards for the Freestyle board), so they are shown
+# on them. A picture they lack (Mallora has only a suit) is the stand-in's.
+STAND_IN = {"anette": "kaori", "mallora": "elise"}
+STAND_IN_BOARD = "Freestyle"
 PART_LABELS = {"Body": "Body", "Face": "Face", "Eyes": "Eyes", "Goggles": "Goggles", "Head": "Head"}
 MATERIAL_BANK = {"suit": "suit", "boot": "boot", "head": "head", "helm": "helm", "bord": "bord"}
 
@@ -119,26 +124,40 @@ class ModelLibrary:
         rider = ref.rider or ""
         if ref.kind == "board":
             data = files.get("board.mxf")
-            shape = BOARD_SHAPES.get(ref.board_type or "", "Al")
+            board_type = STAND_IN_BOARD if rider in STAND_IN else ref.board_type
+            shape = BOARD_SHAPES.get(board_type or "", "Al")
             if data is None:
                 return None, "The board model (data/char/brdxbx.big) is not on this disc."
             banks = {"bord": ref.target}      # the board file selected (also mallora_bord, mmm1_bord, ...)
             parts = self._parts(data, shape, "Board", banks)
             title = "%s board%s%s" % (rider_name(rider), " %d" % ref.outfit if ref.outfit else "",
                                        " - %s (%s)" % (ref.game_name, ref.board_type) if ref.game_name else "")
+            if rider in STAND_IN:
+                title += " - on %s's Freestyle board" % rider_name(STAND_IN[rider])
             return (Scene(title, parts, "board"), None) if parts else (None, "The board model could not be read.")
 
-        base = MODEL_FILE_RIDER.get(rider, rider)
+        model_rider = STAND_IN.get(rider, rider)
+        base = MODEL_FILE_RIDER.get(model_rider, model_rider)
         body, head = files.get(base + "_body.mxf"), files.get(base + "_head.mxf")
         if body is None:
             return None, "%s has no model of their own on the disc." % rider_name(rider)
         outfit = ref.outfit or 1
-        if not self.catalog.ref("data/char/%s%d_suit.xsh" % (rider, outfit)):
-            outfit = 1
-        banks = {"suit": "data/char/%s%d_suit.xsh" % (rider, outfit),
-                 "boot": "data/char/%s%d_boot.xsh" % (rider, outfit),
-                 "head": "data/char/%s_head.xsh" % rider,
-                 "helm": "data/char/%s_helm.xsh" % rider}
+
+        def bank(part, numbered):
+            """The rider's own file of this part (this outfit's, the first
+            outfit's or the only one), else the stand-in's."""
+            for who in (rider, model_rider):
+                names = (["%s%d_%s" % (who, outfit, part), "%s1_%s" % (who, part)] if numbered else []) + \
+                        ["%s_%s" % (who, part)]
+                for name in names:
+                    if self.catalog.ref("data/char/%s.xsh" % name):
+                        return "data/char/%s.xsh" % name
+            return None
+        banks = {"suit": bank("suit", True), "boot": bank("boot", True),
+                 "head": bank("head", False), "helm": bank("helm", False)}
+        if banks["suit"] and not banks["suit"].endswith("%s%d_suit.xsh" % (rider, outfit)):
+            m = re.search(r"(\d+)_suit\.xsh$", banks["suit"])
+            outfit = int(m.group(1)) if m else outfit
         parts = []
         for data in (body, head):
             if data is None:
@@ -160,4 +179,6 @@ class ModelLibrary:
             return None, "The model of %s could not be read." % rider_name(rider)
         title = "%s, outfit %d%s" % (rider_name(rider), outfit,
                                      " - " + ref.game_name if ref.game_name and ref.outfit else "")
+        if rider in STAND_IN:
+            title = "%s - on %s's model" % (rider_name(rider), rider_name(model_rider))
         return Scene(title, parts, "skin"), None

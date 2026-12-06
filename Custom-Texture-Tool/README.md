@@ -39,14 +39,18 @@ numpy and Pillow, the Python libraries the tool uses, and PyOpenGL and pyopenglt
 
 Click **3D View** (top right) to see the rider or board the selected texture belongs to, wearing all its pictures at once: the colour picture, the normal map and the gloss (for a suit: `suit`, `suit normal map` and `suit gloss`, with the boots, head and hair as well; for a board: `board` and `board gloss`). The pictures you imported are the ones it wears, so you see your mod on the model straight away; tick **Show the game's own picture** to compare. **2D View** goes back to the flat picture.
 
-- **Left drag** turns the model, **right (or middle) drag** moves it, the **wheel** zooms.
-- **Front, Back, Left, Right, Top, 3/4** look at it from that side.
-- **Wireframe** draws its triangles over it.
-- **Parts**: the pieces of the model (body suit, boots, face, eyes, goggles, hair, ...). Click a part's box to hide or show it; click its name to highlight it; double-click to select its picture on the left.
+- **Left drag** turns the model, **right (or middle) drag** moves it, the **wheel** zooms. The camera stays where you put it when you pick another outfit or board, so you can compare them from the same place (riders and boards each keep their own).
+- The buttons over each model window turn it to a view, fitted to the window: for a rider **Default, Front, Back, Left, Right**; for a board **Default, Top, Bottom** (**Top** is its deck and **Bottom** its base, nose up, the way the picture is painted).
+- **Split View** opens a second model window with its own view (for example a board's deck and base); the button then reads **Single View** to go back to one. Next to it, **Vertical** puts the two windows one above the other and then reads **Horizontal** to put them side by side again. Each button names what a click changes to.
+- **Wireframe** draws its triangles over it (the selected part in orange).
+- **Parts**: the pieces of the model (body suit, boots, face, eyes, goggles, hair, ...). Click a part's box to hide or show it; click its name to select it; double-click to select its picture on the left.
 - **Pictures**: every picture the model wears. Click a picture's box to take it off (a colour picture leaves plain grey) and put it back; double-click to select it on the left.
-- **Click on the model** to highlight the part under the mouse and select its picture on the left.
+- **Click on the model** to select the part under the mouse and its picture on the left.
+- **Save a 3D Screenshot** (under 2D View / 3D View, in the 3D View only) saves what is shown as a PNG with a see-through background, cut to the model; in Split View both windows go in one picture, as they are laid out.
 
-Boards are shown in their own shape (Alpine, BX or Freestyle). Riders without a model of their own (Anette, Mallora) have no 3D View.
+Boards are shown in their own shape (Alpine, BX or Freestyle). Anette and Mallora have no models of their own, so they are shown on the ones their pictures were made for: Anette on Kaori's model, Mallora on Elise's (with Elise's boots, head and hair, as Mallora has only a suit), and both their boards on the Freestyle board.
+
+Every panel can be sized: drag the dividers between the texture list, the picture or model, the model windows and the Parts / Pictures lists. The tool opens the next time as you left it.
 
 The 3D View needs two more Python libraries, PyOpenGL and pyopengltk; `texture-tool.cmd` installs them the first time. Without them, everything else works and the 3D View says how to get them.
 

@@ -18,11 +18,22 @@ except Exception as e:                       # the window says how to get them
     OpenGLFrame = object
     GL_ERROR = str(e) or e.__class__.__name__
 
-VIEWS = {                                     # yaw, pitch in degrees (the rider faces -y)
-    "Front": (0.0, 8.0), "Back": (180.0, 8.0), "Left": (90.0, 8.0), "Right": (-90.0, 8.0),
-    "Top": (0.0, 89.0), "3/4": (-35.0, 18.0),
+# The views a window can show, a rider's and a board's: yaw, pitch in degrees
+# (the rider faces -y; a board lies along x, its nose at +x, its deck facing
+# +z). A board's Top and Bottom look straight at the deck and the base, nose
+# up, the way the board's picture is painted (neither mirrored).
+VIEW_SETS = {"skin": ("Default", "Front", "Back", "Left", "Right"), "board": ("Default", "Top", "Bottom")}
+VIEW_NAMES = ("Default", "Front", "Back", "Left", "Right", "Top", "Bottom")
+VIEWS = {
+    "skin": {"Default": (-35.0, 18.0), "Front": (0.0, 8.0), "Back": (180.0, 8.0),
+             "Left": (90.0, 8.0), "Right": (-90.0, 8.0)},          # the rider's own left and right
+    "board": {"Default": (-30.0, 48.0), "Top": (-90.0, 89.9), "Bottom": (90.0, -89.9)},
 }
-BOARD_VIEW = (-30.0, 48.0)                    # a board at first: from above, onto its deck
+
+
+def view_angles(name, kind):
+    table = VIEWS["board" if kind == "board" else "skin"]
+    return table.get(name, table["Default"])
 
 VERTEX_SHADER = """
 #version 120
@@ -129,8 +140,10 @@ class ModelView(OpenGLFrame):
         self.picture = None
         self.hidden_textures = set()      # (target, tag) shown off
         self.wireframe = False
-        self.selected = None              # a Part, tinted
-        self.yaw, self.pitch = VIEWS["3/4"]
+        self.selected = None              # a Part (drawn in orange in the wireframe)
+        self.view_name = "Default"
+        self.yaw, self.pitch = view_angles("Default", "skin")
+        self._fit = None                  # (key, distance, centre) fitting the model in the window
         self.dist_scale = 1.0
         self.pan = np.zeros(3, np.float32)
         self.center = np.zeros(3, np.float32)
@@ -140,6 +153,10 @@ class ModelView(OpenGLFrame):
         self._buffers = {}                # id(part) -> (vbo, ibo, count)
         self._textures = {}               # (target, tag) -> (gl texture, id of its picture)
         self._drag = None
+        self._background = (0.16, 0.16, 0.17, 1.0)
+        self._fit_angles = (self.yaw, self.pitch)
+        self.on_turn = None               # called when the mouse turns the model away from its view
+        self.bind("<Configure>", lambda e: self._resized(), add="+")
         self.bind("<ButtonPress-1>", lambda e: self._press(e, "turn"))
         self.bind("<ButtonPress-2>", lambda e: self._press(e, "move"))
         self.bind("<ButtonPress-3>", lambda e: self._press(e, "move"))
@@ -162,16 +179,37 @@ class ModelView(OpenGLFrame):
             self.center = ((lo + hi) / 2).astype(np.float32)
             self.radius = float(np.linalg.norm(hi - lo) / 2) or 100.0
         if not keep_view:
-            self.pan[:] = 0
-            self.dist_scale = 1.0
-            self.yaw, self.pitch = BOARD_VIEW if scene and scene.kind == "board" else VIEWS["3/4"]
+            self._reset_view()
+        self._fit = None
         self._drop_buffers()
         self.refresh()
 
     def set_view(self, name):
-        self.yaw, self.pitch = VIEWS[name]
+        """Show the model from `name` (Default, Top or Bottom), fitted to the window."""
+        self.view_name = name if name in VIEW_NAMES else "Default"   # (Default when the model has no such view)
+        self._reset_view()
+        self.refresh()
+
+    def _reset_view(self):
+        self.yaw, self.pitch = view_angles(self.view_name, self.scene.kind if self.scene else "skin")
+        self._fit_angles = (self.yaw, self.pitch)
+        self._fit = None
         self.pan[:] = 0
         self.dist_scale = 1.0
+
+    def get_camera(self):
+        """Where the camera is: to put it back later with set_camera."""
+        return (self.view_name, self.yaw, self.pitch, self._fit_angles, self.dist_scale, self.pan.copy())
+
+    def set_camera(self, cam):
+        self.view_name, self.yaw, self.pitch, self._fit_angles, self.dist_scale, pan = cam
+        self.pan[:] = pan
+        self._fit = None
+        self.refresh()
+
+    def parts_changed(self):
+        """Parts were shown or hidden: the view fits what is shown."""
+        self._fit = None
         self.refresh()
 
     def pictures_changed(self):
@@ -283,22 +321,74 @@ class ModelView(OpenGLFrame):
         self._textures[key] = (tex, pic)
         return tex
 
+    @staticmethod
+    def _basis(yaw, pitch):
+        """(towards the camera, screen right, screen up) for a view's angles."""
+        yaw, pitch = math.radians(yaw), math.radians(pitch)
+        d = np.array([math.sin(yaw) * math.cos(pitch), -math.cos(yaw) * math.cos(pitch),
+                      math.sin(pitch)], np.float32)
+        f = -d
+        s = np.cross(f, np.array([0, 0, 1], np.float32))
+        s /= np.linalg.norm(s)
+        return d, s, np.cross(s, f)
+
+    def _resized(self):
+        self._fit = None
+
+    def _fitted(self, w, h):
+        """(distance, centre) showing every shown part whole, as big as the window
+        allows, seen from the view's angles (kept while the mouse turns it)."""
+        parts = [p for p in self.scene.parts if p.shown] if self.scene else []
+        key = (self._fit_angles, w, h, tuple(id(p) for p in parts))
+        if self._fit and self._fit[0] == key:
+            return self._fit[1], self._fit[2]
+        if not parts:
+            dist, centre = self.radius / math.sin(math.radians(17.5)), self.center.copy()
+        else:
+            pts = np.concatenate([p.vertices[np.unique(p.triangles), :3] for p in parts])
+            if len(pts) > 6000:
+                pts = pts[::len(pts) // 6000 + 1]
+            d, s, u = self._basis(*self._fit_angles)
+            q = pts - self.center
+            x, y, z = q @ s, q @ u, q @ d
+            cx, cy = (x.max() + x.min()) / 2, (y.max() + y.min()) / 2
+            ty = math.tan(math.radians(35.0) / 2)
+            tx = ty * w / h
+            need = np.maximum(np.abs(x - cx) / tx, np.abs(y - cy) / ty) + z
+            dist = float(need.max()) * 1.06 + self.radius * 0.02
+            centre = (self.center + s * cx + u * cy).astype(np.float32)
+        self._fit = (key, dist, centre)
+        return dist, centre
+
     def _matrices(self):
         w, h = max(1, self.winfo_width()), max(1, self.winfo_height())
-        yaw, pitch = math.radians(self.yaw), math.radians(self.pitch)
-        # Far enough for the whole model across the narrower side of the view.
-        half = math.radians(35.0) / 2
-        half = min(half, math.atan(math.tan(half) * w / h))
-        dist = self.radius / math.sin(half) * 1.05 * self.dist_scale
-        direction = np.array([math.sin(yaw) * math.cos(pitch), -math.cos(yaw) * math.cos(pitch),
-                              math.sin(pitch)], np.float32)
-        target = self.center + self.pan
+        fit, centre = self._fitted(w, h)
+        dist = fit * self.dist_scale
+        direction, _, _ = self._basis(self.yaw, self.pitch)
+        target = centre + self.pan
         view = look_at(target + direction * dist, target, np.array([0, 0, 1], np.float32))
         proj = perspective(35.0, w / h, max(0.5, dist - self.radius * 4), dist + self.radius * 4)
         return proj @ view, view
 
+    def tkResize(self, evt):
+        # pyopengltk sets the viewport of whichever context is current: with two
+        # windows that can be the other one's. Each draw sets its own (_draw).
+        self.width, self.height = evt.width, evt.height
+        self._fit = None
+        if self.winfo_ismapped():
+            try:
+                self.tkMakeCurrent()
+            except Exception:
+                return
+            self.initgl()
+            # Made smaller, a window gets no Expose of its own: drawn again here.
+            if self._ready:
+                self.after_idle(self.refresh)
+
     def _draw(self, pick=False):
-        GL.glClearColor(*((0, 0, 0, 1) if pick else (0.16, 0.16, 0.17, 1.0)))
+        # This window's own size: the context may have been made for another size.
+        GL.glViewport(0, 0, max(1, self.winfo_width()), max(1, self.winfo_height()))
+        GL.glClearColor(*((0, 0, 0, 1) if pick else self._background))
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
         if not self.scene:
             return
@@ -350,9 +440,7 @@ class ModelView(OpenGLFrame):
                         GL.glBindTexture(GL.GL_TEXTURE_2D, tex or 0)
                         GL.glUniform1i(u[flag], 1 if tex else 0)
                     GL.glActiveTexture(GL.GL_TEXTURE0)
-                    sel = part is self.selected
-                    GL.glUniform3f(u["uTint"], 1.0, 0.8, 0.2)
-                    GL.glUniform1f(u["uTintAmount"], 0.28 if sel else 0.0)
+                    GL.glUniform1f(u["uTintAmount"], 0.0)    # the model as the game draws it, selected or not
                 GL.glDrawElements(GL.GL_TRIANGLES, count, GL.GL_UNSIGNED_INT, None)
         GL.glPolygonMode(GL.GL_FRONT_AND_BACK, GL.GL_FILL)
         GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
@@ -382,11 +470,15 @@ class ModelView(OpenGLFrame):
         dx, dy = e.x - lx, e.y - ly
         self._drag = (what, x0, y0, e.x, e.y)
         if what == "turn":
-            self.yaw = (self.yaw - dx * 0.5) % 360.0
-            self.pitch = max(-89.0, min(89.0, self.pitch + dy * 0.4))
+            if dx or dy:
+                self.yaw = (self.yaw - dx * 0.5) % 360.0
+                self.pitch = max(-89.9, min(89.9, self.pitch + dy * 0.4))
+                if self.on_turn:
+                    self.on_turn()
         else:
             _, view = self._matrices()
-            k = self.radius * 2.0 * self.dist_scale / max(1, min(self.winfo_width(), self.winfo_height()))
+            dist = (self._fit[1] if self._fit else self.radius * 3.3) * self.dist_scale
+            k = dist * 2 * math.tan(math.radians(35.0) / 2) / max(1, self.winfo_height())   # the mouse's speed on the model
             self.pan += (-view[0, :3] * dx + view[1, :3] * dy).astype(np.float32) * k
         self.refresh()
 
@@ -420,12 +512,35 @@ class ModelView(OpenGLFrame):
         self.selected = part
         self.refresh()
 
-    def screenshot(self):
-        """(h, w, 3) RGB of what is shown (for tests)."""
-        self.tkMakeCurrent()
-        self._draw()
+    def _read(self, background):
+        self._background = background
+        try:
+            self._draw()
+        finally:
+            self._background = (0.16, 0.16, 0.17, 1.0)
         GL.glFinish()
         w, h = self.winfo_width(), self.winfo_height()
+        GL.glPixelStorei(GL.GL_PACK_ALIGNMENT, 1)
         px = GL.glReadPixels(0, 0, w, h, GL.GL_RGB, GL.GL_UNSIGNED_BYTE)
         a = np.frombuffer(px if isinstance(px, (bytes, bytearray)) else px.tobytes(), np.uint8).reshape(h, w, 3)
         return a[::-1]
+
+    def screenshot(self):
+        """(h, w, 3) RGB of what is shown."""
+        self.tkMakeCurrent()
+        a = self._read(self._background)
+        self.refresh()
+        return a
+
+    def screenshot_rgba(self):
+        """(h, w, 4) RGBA of the model with a see-through background: drawn once
+        on black and once on white, the difference is how see-through each pixel is."""
+        if not (self._ready and self.scene):
+            return None
+        self.tkMakeCurrent()
+        black = self._read((0, 0, 0, 1)).astype(np.float32)
+        white = self._read((1, 1, 1, 1)).astype(np.float32)
+        self.refresh()
+        alpha = np.clip(255.0 - (white - black).mean(axis=2), 0, 255)
+        rgb = np.where(alpha[..., None] > 0, black * 255.0 / np.maximum(alpha[..., None], 1), 0)
+        return np.dstack([np.clip(rgb, 0, 255), alpha]).astype(np.uint8)
