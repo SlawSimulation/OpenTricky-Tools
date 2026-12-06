@@ -23,6 +23,7 @@ from PIL import Image  # noqa: E402
 from gamedisc import GameDisc, find_disc_from_settings  # noqa: E402
 from catalog import Catalog, rider_name, tag_name, item_label, KIND_FOLDERS  # noqa: E402
 from dds import write_dds, read_dds  # noqa: E402
+from models import ModelLibrary  # noqa: E402
 from package import (build_package, write_package, read_package, safe_folder_name,  # noqa: E402
                      default_mods_folder, group_items, package_kind, summary, PackageError)
 
@@ -64,6 +65,17 @@ TIPS = {
     "author": "Your name: the game shows it under the package in the R3 list.",
     "version": "Your package's version, shown in the R3 list (for example 1.0).",
     "desc": "A line about the package, shown in the R3 list.",
+    "view2d": "The picture on its own, flat: what you export, edit and import.",
+    "view3d": "The rider or board the selected texture belongs to, in 3D, wearing all its pictures "
+              "(colour, normal map and gloss), your imported ones included. Drag with the left mouse "
+              "button to turn it, the right (or middle) button to move it, the wheel to zoom. "
+              "Click a part to select its texture.",
+    "views": "Look at the model from this side.",
+    "wire": "Draw the model's triangles over it (the selected part in orange).",
+    "parts": "The pieces of the model. Click one to tick or untick it (show or hide it) and highlight it; "
+             "double-click to select its picture on the left.",
+    "textures3d": "The pictures the model wears. Click one to tick or untick it: the model is drawn "
+                  "without that picture (plain grey for a colour picture). Double-click to select it on the left.",
     "lossless": "Keep your pictures exactly as they are (32-bit). Bigger files. Off: the game's own "
                 "compression, like the original textures.",
 }
@@ -322,13 +334,33 @@ def run_window(initial_disc):
             body.add(left, weight=1)
 
             right = ttk.Frame(body, padding=(8, 0))
-            self.canvas = tk.Canvas(right, width=512, height=440, background="#2b2b2b", highlightthickness=0)
+            viewbar = ttk.Frame(right)
+            viewbar.pack(fill="x", pady=(0, 4))
+            self.mode = tk.StringVar(value="2d")
+            for value, text in (("3d", "3D View"), ("2d", "2D View")):
+                b = ttk.Radiobutton(viewbar, text=text, value=value, variable=self.mode, command=self.switch_view,
+                                    style="Toolbutton", width=9)
+                b.pack(side="right", padx=(4, 0))
+                Tip(b, TIPS["view" + value])
+            self.view_title = ttk.Label(viewbar, text="", foreground="#555")
+            self.view_title.pack(side="left")
+            self.stage = ttk.Frame(right)
+            self.stage.pack(fill="both", expand=True)
+            self.canvas = tk.Canvas(self.stage, width=512, height=440, background="#2b2b2b", highlightthickness=0)
             self.canvas.pack(fill="both", expand=True)
             self.canvas.bind("<Configure>", lambda e: self.show())
+            self.models = None
+            self.view3d = None
+            self.scene_key = None
+            self.scenes = {}
+            self.part_rows = {}
+            self.tex_rows = {}
+            self._orig = {}
+            self.build_3d()
             self.info = ttk.Label(right, text="", justify="left", wraplength=560)
             self.info.pack(fill="x", pady=(6, 2))
             self.c_orig = ttk.Checkbutton(right, text="Show the game's own picture", variable=self.show_original,
-                                          command=self.show)
+                                          command=self.on_original)
             self.c_orig.pack(anchor="w")
             Tip(self.c_orig, TIPS["original"])
 
@@ -415,6 +447,8 @@ def run_window(initial_disc):
                     messagebox.showerror(TOOL_NAME, result["err"])
                     return
                 self.catalog = result["cat"]
+                self.models = ModelLibrary(self.catalog)
+                self.scenes, self.scene_key, self._orig = {}, None, {}
                 self.edits, self.notes, self.names, self.meta, self.current = {}, {}, {}, {}, None
                 self.settings["disc"] = path
                 save_settings(self.settings)
@@ -521,6 +555,13 @@ def run_window(initial_disc):
             self.show()
             self.update_buttons()
             self.update_name()
+            if self.mode.get() == "3d":
+                self.update_3d()
+
+        def on_original(self):
+            self.show()
+            if self.view3d is not None and self.mode.get() == "3d":
+                self.view3d.pictures_changed()
 
         def selected_ref(self):
             if self.current and self.current[0] != "group":
@@ -660,6 +701,235 @@ def run_window(initial_disc):
             self.show()
             self.update_buttons()
             self.update_status()
+            if self.view3d is not None and self.mode.get() == "3d":
+                self.view3d.pictures_changed()
+
+        # ---- the 3D view --------------------------------------------------------------
+        def build_3d(self):
+            """The 3D view's frame (shown by switch_view): the model, its view buttons,
+            and the lists of its parts and pictures."""
+            f = self.frame3d = ttk.Frame(self.stage)
+            bar = ttk.Frame(f)
+            bar.pack(fill="x", pady=(0, 4))
+            self.view_buttons = []
+            for name in ("Front", "Back", "Left", "Right", "Top", "3/4"):
+                b = ttk.Button(bar, text=name, width=6, command=lambda n=name: self.view3d and self.view3d.set_view(n))
+                b.pack(side="left", padx=(0, 3))
+                Tip(b, TIPS["views"])
+                self.view_buttons.append(b)
+            self.wire = tk.BooleanVar(value=False)
+            c = ttk.Checkbutton(bar, text="Wireframe", variable=self.wire, command=self.on_wire)
+            c.pack(side="left", padx=(8, 0))
+            Tip(c, TIPS["wire"])
+            split = ttk.PanedWindow(f, orient="horizontal")
+            split.pack(fill="both", expand=True)
+            self.gl_holder = tk.Frame(split, background="#2a2a2b")
+            split.add(self.gl_holder, weight=4)
+            side = ttk.Frame(split)
+            split.add(side, weight=1)
+            ttk.Label(side, text="Parts").pack(anchor="w")
+            self.parts_list = ttk.Treeview(side, show="tree", selectmode="browse", height=8)
+            self.parts_list.pack(fill="both", expand=True)
+            self.parts_list.bind("<ButtonRelease-1>", self.on_part_click)
+            self.parts_list.bind("<Double-1>", self.on_part_double)
+            Tip(self.parts_list, TIPS["parts"])
+            ttk.Label(side, text="Pictures").pack(anchor="w", pady=(6, 0))
+            self.tex_list = ttk.Treeview(side, show="tree", selectmode="browse", height=8)
+            self.tex_list.pack(fill="both", expand=True)
+            self.tex_list.bind("<ButtonRelease-1>", self.on_tex_click)
+            self.tex_list.bind("<Double-1>", self.on_tex_double)
+            Tip(self.tex_list, TIPS["textures3d"])
+            self.gl_message = tk.Label(self.gl_holder, text="", background="#2a2a2b", foreground="#ccc",
+                                       justify="center", wraplength=420)
+
+        def make_view(self):
+            """The OpenGL view, made the first time it is shown; None (and a message)
+            when OpenGL cannot be used here."""
+            if self.view3d is not None:
+                return self.view3d
+            import viewer3d
+            if viewer3d.GL_ERROR:
+                self.gl_message.config(text="The 3D view needs PyOpenGL and pyopengltk.\n\n"
+                                            "Start the tool with texture-tool.cmd to install them, or run:\n"
+                                            "python -m pip install PyOpenGL pyopengltk\n\n(%s)" % viewer3d.GL_ERROR)
+                self.gl_message.place(relx=0.5, rely=0.5, anchor="center")
+                return None
+            self.view3d = viewer3d.ModelView(self.gl_holder, on_pick=self.on_pick, on_error=self.on_gl_error,
+                                             width=520, height=420)
+            self.view3d.pack(fill="both", expand=True)
+            self.view3d.wireframe = self.wire.get()
+            return self.view3d
+
+        def on_gl_error(self, msg):
+            if self.view3d is not None:
+                self.view3d.pack_forget()
+            self.gl_message.config(text="The 3D view cannot be shown on this computer.\n\n%s\n\n"
+                                        "Updating the graphics driver usually helps. The 2D view works as before." % msg)
+            self.gl_message.place(relx=0.5, rely=0.5, anchor="center")
+
+        def switch_view(self):
+            if self.mode.get() == "3d":
+                self.canvas.pack_forget()
+                self.frame3d.pack(fill="both", expand=True)
+                self.root.update_idletasks()
+                self.update_3d()
+            else:
+                self.frame3d.pack_forget()
+                self.canvas.pack(fill="both", expand=True)
+                self.view_title.config(text="")
+                self.show()
+
+        def on_wire(self):
+            if self.view3d is not None:
+                self.view3d.wireframe = self.wire.get()
+                self.view3d.refresh()
+
+        def scene_ref(self):
+            """The texture bank whose model is shown: the selected one, or the only
+            outfit or board of a selected group."""
+            ref = self.selected_ref()
+            if ref is None and self.current and self.current[0] == "group" and self.catalog:
+                refs = [self.catalog.ref(t) for t in self.current[1]]
+                items = {r.item for r in refs}
+                if len(items) == 1:
+                    ref = refs[0]
+            return ref
+
+        def picture3d(self, target, tag):
+            """The picture a model wears: yours when imported (and not hidden by
+            "Show the game's own picture"), else the game's."""
+            bank = self.catalog.bank(target)
+            for i, t in enumerate(bank.textures):
+                if t.tag == tag:
+                    mine = self.edits.get(target, {}).get(i)
+                    if mine is not None and not self.show_original.get():
+                        return mine
+                    if (target, i) not in self._orig:
+                        self._orig[(target, i)] = t.rgba()
+                    return self._orig[(target, i)]
+            return None
+
+        def update_3d(self):
+            view = self.make_view()
+            ref = self.scene_ref() if self.catalog else None
+            if ref is None or ref.kind == "ui":
+                key, scene, why = None, None, ("Open your SSX Tricky Xbox disc image to start." if not self.catalog
+                                               else "Pick an outfit's or a board's texture on the left.\n"
+                                                    "UI pictures have no 3D model.")
+            else:
+                key = (ref.kind, ref.rider, ref.outfit if ref.kind == "board" else (ref.outfit or 1))
+                if key not in self.scenes:
+                    self.root.config(cursor="watch")
+                    self.root.update_idletasks()
+                    try:
+                        self.scenes[key] = self.models.scene_for(ref)
+                    except Exception as e:      # an unreadable model: said, never fatal
+                        self.scenes[key] = (None, "The model could not be read: %s" % e)
+                    finally:
+                        self.root.config(cursor="")
+                scene, why = self.scenes[key]
+            self.view_title.config(text=scene.title if scene else "")
+            for b in self.view_buttons:
+                b.state(["!disabled"] if scene else ["disabled"])
+            if view is None:
+                return
+            if scene is None:
+                view.pack_forget()
+                self.gl_message.config(text=why)
+                self.gl_message.place(relx=0.5, rely=0.5, anchor="center")
+                self.scene_key = None
+                self.fill_3d_lists(None)
+                return
+            if view.error:
+                self.on_gl_error(view.error)
+                return
+            self.gl_message.place_forget()
+            if not view.winfo_ismapped():
+                view.pack(fill="both", expand=True)
+            if key != self.scene_key:
+                self.scene_key = key
+                view.set_scene(scene, self.picture3d)
+                self.fill_3d_lists(scene)
+            else:
+                view.pictures_changed()
+
+        def fill_3d_lists(self, scene):
+            self.parts_list.delete(*self.parts_list.get_children())
+            self.tex_list.delete(*self.tex_list.get_children())
+            self.part_rows, self.tex_rows = {}, {}
+            if not scene:
+                return
+            for part in scene.parts:
+                row = self.parts_list.insert("", "end", text=("\u2611 " if part.shown else "\u2610 ") + part.label)
+                self.part_rows[row] = part
+            hidden = self.view3d.hidden_textures if self.view3d else set()
+            for key in scene.texture_keys():
+                target, tag = key
+                label = "%s  (%s)" % (tag_name(tag), self.catalog.ref(target).file_name)
+                row = self.tex_list.insert("", "end", text=("\u2610 " if key in hidden else "\u2611 ") + label)
+                self.tex_rows[row] = (key, label)
+
+        def on_part_click(self, e):
+            row = self.parts_list.identify_row(e.y)
+            part = self.part_rows.get(row)
+            if not part or not self.view3d:
+                return
+            if e.x < 40:                         # on its box: shown / hidden
+                part.shown = not part.shown
+                self.parts_list.item(row, text=("\u2611 " if part.shown else "\u2610 ") + part.label)
+            self.view3d.select(part)
+
+        def on_part_double(self, e):
+            part = self.part_rows.get(self.parts_list.identify_row(e.y))
+            if part and part.textures.get("color"):
+                self.select_texture(*part.textures["color"])
+
+        def on_tex_click(self, e):
+            row = self.tex_list.identify_row(e.y)
+            if row not in self.tex_rows or not self.view3d or e.x >= 40:
+                return
+            key, label = self.tex_rows[row]
+            hidden = self.view3d.hidden_textures
+            if key in hidden:
+                hidden.discard(key)
+            else:
+                hidden.add(key)
+            self.tex_list.item(row, text=("\u2610 " if key in hidden else "\u2611 ") + label)
+            self.view3d.refresh()
+
+        def on_tex_double(self, e):
+            row = self.tex_list.identify_row(e.y)
+            if row in self.tex_rows:
+                self.select_texture(*self.tex_rows[row][0])
+
+        def on_pick(self, part):
+            """A click on the model: its part is highlighted and its picture selected."""
+            for row, p in self.part_rows.items():
+                if p is part:
+                    self.parts_list.selection_set(row)
+                    self.parts_list.see(row)
+            if part is None:
+                self.parts_list.selection_remove(*self.parts_list.selection())
+            elif part.textures.get("color"):
+                self.select_texture(*part.textures["color"])
+
+        def select_texture(self, target, tag):
+            """Selects a picture in the list on the left (opening the way to it)."""
+            item = self.bank_items.get(target)
+            if not item:
+                return
+            self.fill_bank(item, target)
+            p = self.tree.parent(item)
+            while p:
+                self.tree.item(p, open=True)
+                p = self.tree.parent(p)
+            self.tree.item(item, open=True)
+            for c in self.tree.get_children(item):
+                n = self.node.get(c)
+                if n and n[0] == "tex" and self.catalog.bank(target).textures[n[2]].tag == tag:
+                    self.tree.selection_set(c)
+                    self.tree.see(c)
+                    return
 
         # ---- export / import -------------------------------------------------------------
         def last_dir(self, key):

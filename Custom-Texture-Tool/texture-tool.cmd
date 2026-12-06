@@ -5,7 +5,8 @@ rem See README.md in this folder (the tutorial).
 rem
 rem   Double-click to open the window. It asks for your SSX Tricky (USA) Xbox
 rem   disc image the first time (or finds the one OpenTricky is set up with).
-rem   Needs Python 3 (python.org) with numpy and Pillow (installed here if missing).
+rem   Needs Python 3 (python.org) with numpy and Pillow, and PyOpenGL and
+rem   pyopengltk for the 3D View (all installed here if missing).
 rem   Reads, never writes: the disc image.
 setlocal
 set "HERE=%~dp0"
@@ -22,6 +23,13 @@ echo numpy and Pillow are needed: installing them for this Python...
 %PY% -m pip install --user numpy pillow
 %PY% -c "import numpy, PIL" >nul 2>&1 || goto nolibs
 :ready
+
+rem The 3D View draws with OpenGL (PyOpenGL and pyopengltk). Without them the
+rem tool still works; the 3D View then says how to get them.
+%PY% -c "import OpenGL, pyopengltk" >nul 2>&1 && goto ready3d
+echo PyOpenGL and pyopengltk are needed for the 3D View: installing them for this Python...
+%PY% -m pip install --user PyOpenGL pyopengltk
+:ready3d
 
 %PY% "%HERE%texturetool.py" %*
 if errorlevel 1 pause

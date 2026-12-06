@@ -20,9 +20,9 @@ Rest the mouse on any button of the tool to see what it does.
 |---|---|
 | OpenTricky built from the `custom-texture-support` branch | using the packages |
 | [Python 3](https://www.python.org/downloads/) (tick **Add python.exe to PATH**; keep **tcl/tk** ticked) | the tool |
-| Your SSX Tricky (USA) **Xbox** disc image (`.iso`), or a folder of its files | the tool reads the textures from it |
+| Your SSX Tricky (USA) **Xbox** disc image (`.iso`), or a folder of its files | the tool reads the textures and models from it |
 
-numpy and Pillow, the Python libraries the tool uses, are installed the first time if they are missing. If OpenTricky is already set up with your disc image, the tool finds it on its own (from `settings.ini`).
+numpy and Pillow, the Python libraries the tool uses, and PyOpenGL and pyopengltk for the 3D View, are installed the first time if they are missing. If OpenTricky is already set up with your disc image, the tool finds it on its own (from `settings.ini`).
 
 ## Making a package
 
@@ -34,6 +34,21 @@ numpy and Pillow, the Python libraries the tool uses, are installed the first ti
 6. **Save As...**: give a title, author, description and version, then pick where to save it. Pick OpenTricky's `mods\skins` (or `mods\boards`, `mods\ui`), next to `SSX Tricky.exe`: the game finds it the next time it starts.
 
 **Open package...** opens a package you saved, to change it and save it again.
+
+### The 3D View
+
+Click **3D View** (top right) to see the rider or board the selected texture belongs to, wearing all its pictures at once: the colour picture, the normal map and the gloss (for a suit: `suit`, `suit normal map` and `suit gloss`, with the boots, head and hair as well; for a board: `board` and `board gloss`). The pictures you imported are the ones it wears, so you see your mod on the model straight away; tick **Show the game's own picture** to compare. **2D View** goes back to the flat picture.
+
+- **Left drag** turns the model, **right (or middle) drag** moves it, the **wheel** zooms.
+- **Front, Back, Left, Right, Top, 3/4** look at it from that side.
+- **Wireframe** draws its triangles over it.
+- **Parts**: the pieces of the model (body suit, boots, face, eyes, goggles, hair, ...). Click a part's box to hide or show it; click its name to highlight it; double-click to select its picture on the left.
+- **Pictures**: every picture the model wears. Click a picture's box to take it off (a colour picture leaves plain grey) and put it back; double-click to select it on the left.
+- **Click on the model** to highlight the part under the mouse and select its picture on the left.
+
+Boards are shown in their own shape (Alpine, BX or Freestyle). Riders without a model of their own (Anette, Mallora) have no 3D View.
+
+The 3D View needs two more Python libraries, PyOpenGL and pyopengltk; `texture-tool.cmd` installs them the first time. Without them, everything else works and the 3D View says how to get them.
 
 ### Many at once
 
@@ -84,4 +99,4 @@ Add `--disc <your disc image>` if the tool has not been opened with it before.
 
 - The game side is `port/src/customtextures.c` (packages, choices, the R3 lists on the outfit and board screens) with `xboxrecomp/src/nv2a/nv2a_modtex.c` (the swap). The R3 list itself is the custom maps' one (`port/src/custommaps.c`, shared through `port/src/r3menu.h`). The comments in those files explain each hook and address.
 - Textures are replaced as they are sent to the GPU, matched by the FNV-1a 64 key of the game's level-0 bytes: the same key as the HD texture packs (`nv2a_hdtex.c`, `port/tools/hdtex_index.py`). After a choice changes, the texture cache is dropped once so the rider on screen picks it up.
-- `lib/` holds the format code: `gamedisc.py` (Xbox disc images), `archives.py` (BIGF / c0fb archives, RefPack), `shpx.py` (SHPX banks: every bank of the disc reads and writes back byte for byte), `dds.py`, `catalog.py` (what each texture is), `package.py`.
+- `lib/` holds the format code: `gamedisc.py` (Xbox disc images), `archives.py` (BIGF / c0fb archives, RefPack), `shpx.py` (SHPX banks: every bank of the disc reads and writes back byte for byte), `dds.py`, `catalog.py` (what each texture is), `package.py`, `mxf.py` (the game's models: the layout is described at the top of the file) and `models.py` (which model and which texture files go with a skin or a board). The 3D View is `viewer3d.py` (OpenGL).
