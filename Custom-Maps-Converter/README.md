@@ -1,6 +1,6 @@
 # Custom maps for OpenTricky
 
-This folder turns a map made in [Slopesmith](https://github.com/swax/OpenSlope) into a map you can race in OpenTricky. It is self-contained: everything you need to convert maps is described on this page.
+Part of **OpenTricky Tools**. The map converter turns a map made in [Slopesmith](https://github.com/swax/OpenSlope) into a map you can race in OpenTricky. It is self-contained: everything you need to convert maps is described on this page.
 
 ## What you get in the game
 
@@ -14,11 +14,11 @@ This folder turns a map made in [Slopesmith](https://github.com/swax/OpenSlope) 
 
 | You need | For | Where it goes |
 |---|---|---|
-| OpenTricky built from the `custom-map-support` branch | playing custom maps | as usual |
+| OpenTricky with custom map support (for now: built from the [`custom-map-support`](https://github.com/SlawSimulation/OpenTricky/tree/custom-map-support) branch) | playing custom maps | as usual |
 | [Python 3](https://www.python.org/downloads/) (tick **Add python.exe to PATH** when installing) | converting | installed on your PC |
 | your own SSX Tricky (USA) Xbox disc image | converting | where OpenTricky already uses it |
 
-The converter reads the course files (`data\models\gari.big`, and the course the map takes its sky from, for example `snow.big`) straight from your disc image. It uses the image OpenTricky is set up with (`settings.ini`), so there is nothing to copy. If it can't find one, copy `gari.big` and `snow.big` from the game's `data\models` folder into `xbox\` in this folder instead.
+The converter reads the course files (`data\models\gari.big`, and the course the map takes its sky from, for example `snow.big`) straight from your disc image. It uses the image OpenTricky is set up with (`settings.ini`), so there is nothing to copy (when the converter's folder is inside your OpenTricky folder or the settings are in `Documents\My Games\SSX Tricky`). If it can't find one, copy `gari.big` and `snow.big` from the game's `data\models` folder into `xbox\` in this folder instead.
 
 numpy and Pillow, the Python libraries the converter uses, are installed automatically the first time if they are missing.
 
@@ -77,7 +77,7 @@ While you race a custom map, the results screen shows that map's own records. Be
 
 ## For developers
 
-- The game side is `port/src/custommaps.c`, together with `xboxrecomp/src/nv2a/nv2a_cmtex.c` and the list pictures in `xboxrecomp/src/nv2a/nv2a_btnicons.c`. The comments in those files explain each hook.
+- The game side is in [OpenTricky](https://github.com/SlawSimulation/OpenTricky/tree/custom-map-support): `port/src/custommaps.c`, together with `xboxrecomp/src/nv2a/nv2a_cmtex.c` and the list pictures in `xboxrecomp/src/nv2a/nv2a_btnicons.c`. The comments in those files explain each hook.
 - The converter is `converter/make_package.py`. It reads the map's export and builds the Xbox `custom.big` (stem `custom`) with `lib/nc_package.py`: the course file (`nc_course.py`, with `nc_patches`, `nc_models`, `nc_instances`, `nc_materials`, `nc_texslots`, `nc_splines`, `nc_hash`), the world grid (`nc_ltg.py`), the course logic (`nc_ssfgen.py`, `nc_effects.py`), the AI and Show Off paths (`nc_paths.py`), the sounds (`nc_adl.py`) and the texture banks (`nc_textures.py`). The map is placed on Garibaldi as Snowknife does it: Garibaldi's own objects stay in the files (hidden) so every index still holds, and the map's are added after them.
 - You can also run the converter by hand:
 
