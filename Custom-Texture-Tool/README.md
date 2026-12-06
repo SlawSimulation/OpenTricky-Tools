@@ -1,6 +1,6 @@
 # Texture mods for OpenTricky
 
-This folder holds the **texture tool**: it opens the textures of your own SSX Tricky disc, lets you export them to edit, imports your edited pictures and saves them as a **texture package** that OpenTricky reads from `mods\skins`, `mods\boards`, `mods\ui` or `mods\packs`. A package can be one outfit or board, or a **pack** of many (all of a rider's boards, or outfits, boards and UI together) in one folder with one `texture.json`. Nothing on the disc is changed.
+Part of **OpenTricky Tools**. This is the **texture tool**: it opens the textures of your own SSX Tricky disc, lets you export them to edit, imports your edited pictures and saves them as a **texture package** that OpenTricky reads from `mods\skins`, `mods\boards`, `mods\ui` or `mods\packs`. A package can be one outfit or board, or a **pack** of many (all of a rider's boards, or outfits, boards and UI together) in one folder with one `texture.json`. Nothing on the disc is changed.
 
 Rest the mouse on any button of the tool to see what it does.
 
@@ -18,11 +18,11 @@ Rest the mouse on any button of the tool to see what it does.
 
 | You need | For |
 |---|---|
-| OpenTricky built from the `custom-texture-support` branch | using the packages |
+| OpenTricky with custom texture support (for now: built from the [`custom-texture-support`](https://github.com/SlawSimulation/OpenTricky/tree/custom-texture-support) branch) | using the packages |
 | [Python 3](https://www.python.org/downloads/) (tick **Add python.exe to PATH**; keep **tcl/tk** ticked) | the tool |
 | Your SSX Tricky (USA) **Xbox** disc image (`.iso`), or a folder of its files | the tool reads the textures and models from it |
 
-numpy and Pillow, the Python libraries the tool uses, and PyOpenGL and pyopengltk for the 3D View, are installed the first time if they are missing. If OpenTricky is already set up with your disc image, the tool finds it on its own (from `settings.ini`).
+numpy and Pillow, the Python libraries the tool uses, and PyOpenGL and pyopengltk for the 3D View, are installed the first time if they are missing. If OpenTricky is already set up with your disc image, the tool finds it on its own (from its `settings.ini`, when the tool's folder is inside your OpenTricky folder or the settings are in `Documents\My Games\SSX Tricky`); otherwise it asks once and remembers.
 
 ## Making a package
 
@@ -101,6 +101,6 @@ Add `--disc <your disc image>` if the tool has not been opened with it before.
 
 ## For developers
 
-- The game side is `port/src/customtextures.c` (packages, choices, the R3 lists on the outfit and board screens) with `xboxrecomp/src/nv2a/nv2a_modtex.c` (the swap). The R3 list itself is the custom maps' one (`port/src/custommaps.c`, shared through `port/src/r3menu.h`). The comments in those files explain each hook and address.
+- The game side is in [OpenTricky](https://github.com/SlawSimulation/OpenTricky/tree/custom-texture-support): `port/src/customtextures.c` (packages, choices, the R3 lists on the outfit and board screens) with `xboxrecomp/src/nv2a/nv2a_modtex.c` (the swap). The R3 list itself is the custom maps' one (`port/src/custommaps.c`, shared through `port/src/r3menu.h`). The comments in those files explain each hook and address.
 - Textures are replaced as they are sent to the GPU, matched by the FNV-1a 64 key of the game's level-0 bytes: the same key as the HD texture packs (`nv2a_hdtex.c`, `port/tools/hdtex_index.py`). After a choice changes, the texture cache is dropped once so the rider on screen picks it up.
 - `lib/` holds the format code: `gamedisc.py` (Xbox disc images), `archives.py` (BIGF / c0fb archives, RefPack), `shpx.py` (SHPX banks: every bank of the disc reads and writes back byte for byte), `dds.py`, `catalog.py` (what each texture is), `package.py`, `mxf.py` (the game's models: the layout is described at the top of the file) and `models.py` (which model and which texture files go with a skin or a board). The 3D View is `viewer3d.py` (OpenGL).
