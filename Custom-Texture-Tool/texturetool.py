@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import threading
+import time
 import traceback
 import types
 
@@ -26,6 +27,7 @@ from catalog import Catalog, rider_name, tag_name, item_label, KIND_FOLDERS  # n
 from dds import write_dds, read_dds  # noqa: E402
 from models import ModelLibrary  # noqa: E402
 from viewer3d import VIEW_SETS  # noqa: E402
+import updates  # noqa: E402
 from package import (build_package, write_package, read_package, safe_folder_name,  # noqa: E402
                      default_mods_folder, group_items, package_kind, summary, PackageError)
 
@@ -52,7 +54,6 @@ TIPS = {
             "Changed ones are shown in orange.",
     "png": "Save the selected picture as a PNG, to edit in any paint program. Keep its size, "
            "or make it 2x or 4x bigger for an HD version.",
-    "dds": "Save the selected picture as a DDS, in the game's own compression (DXT1 / DXT3).",
     "all": "Save every picture of what is selected (a file, an outfit, a rider, or all boards...) "
            "as PNG files in a folder you choose. Edit the ones you want, then bring them back "
            "with \"Import folder...\".",
@@ -61,6 +62,8 @@ TIPS = {
               "\"Export all here...\" gave them (for example brodi1_bord_bord.png). "
               "Pictures you did not change are skipped.",
     "undo": "Put the game's own picture back for the selected texture.",
+    "boards": "Put one picture on every board of a type at once: for example the same board picture on "
+              "all the Alpine boards of every rider, then the same gloss on all of them.",
     "original": "Compare: show the game's own picture instead of yours.",
     "name": "The name the game shows for this outfit or board when your package is chosen "
             "(in place of the game's own, like \"Bamboo Peace\"). Leave it empty to show the "
@@ -257,6 +260,29 @@ def run_window(initial_disc):
                 self.win.destroy()
                 self.win = None
 
+    def place_dialog(win, master):
+        """Puts a small window in the middle of the tool (Windows may otherwise put
+        it in a corner of the screen), and lets it be dragged by any part that is
+        not a button or a box, as well as by its title bar."""
+        win.update_idletasks()
+        x = master.winfo_rootx() + (master.winfo_width() - win.winfo_reqwidth()) // 2
+        y = master.winfo_rooty() + (master.winfo_height() - win.winfo_reqheight()) // 3
+        win.geometry("+%d+%d" % (max(0, x), max(0, y)))
+        start = {}
+
+        def press(e):
+            if e.widget.winfo_class() in ("Frame", "TFrame", "Label", "TLabel", "Toplevel"):
+                start["at"] = (e.x_root - win.winfo_x(), e.y_root - win.winfo_y())
+            else:
+                start.pop("at", None)
+
+        def drag(e):
+            if "at" in start:
+                win.geometry("+%d+%d" % (e.x_root - start["at"][0], e.y_root - start["at"][1]))
+
+        win.bind("<ButtonPress-1>", press, add="+")
+        win.bind("<B1-Motion>", drag, add="+")
+
     class SaveDialog(tk.Toplevel):
         def __init__(self, master, meta, what):
             super().__init__(master)
@@ -289,6 +315,7 @@ def run_window(initial_disc):
             ttk.Button(b, text="Choose folder and save...", command=self.ok).pack(side="left", padx=4)
             ttk.Button(b, text="Cancel", command=self.destroy).pack(side="left")
             self.bind("<Escape>", lambda e: self.destroy())
+            place_dialog(self, master)
             self.grab_set()
             self.wait_window(self)
 
@@ -300,6 +327,117 @@ def run_window(initial_disc):
             self.result["description"] = self.desc.get("1.0", "end").strip()
             self.result["lossless"] = self.lossless.get()
             self.destroy()
+
+    class BoardTypeDialog(tk.Toplevel):
+        """One picture on every board of a type (all riders): pick the type and
+        the picture (the board or its gloss), then the file. The same window
+        names every board of the type at once. It stays open, so the gloss and
+        the other types can follow."""
+
+        TYPES = ("Alpine", "Freestyle", "BX")
+        PICTURES = (("bord", "Board"), ("bd_g", "Board gloss"))
+
+        def __init__(self, master, app):
+            super().__init__(master)
+            self.app = app
+            self.title("Import to all boards")
+            self.transient(master)
+            self.resizable(False, False)
+            pad = {"padx": 10, "pady": 4}
+            ttk.Label(self, text="Put one picture on every board of a type, for every rider.",
+                      wraplength=420).grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=(10, 6))
+
+            ttk.Label(self, text="Board type").grid(row=1, column=0, sticky="nw", **pad)
+            types = ttk.Frame(self)
+            types.grid(row=1, column=1, sticky="w", **pad)
+            self.board_type = tk.StringVar(value=self.TYPES[0])
+            for t in self.TYPES:
+                count = len(app.boards_of_type(t))
+                ttk.Radiobutton(types, text="%s  (%d boards)" % (t, count), value=t, variable=self.board_type,
+                                command=self.update_text).pack(anchor="w")
+
+            ttk.Label(self, text="Picture").grid(row=2, column=0, sticky="nw", **pad)
+            pics = ttk.Frame(self)
+            pics.grid(row=2, column=1, sticky="w", **pad)
+            self.tag = tk.StringVar(value="bord")
+            for tag, label in self.PICTURES:
+                ttk.Radiobutton(pics, text=label, value=tag, variable=self.tag,
+                                command=self.update_text).pack(anchor="w")
+
+            ttk.Label(self, text="Name in the game").grid(row=3, column=0, sticky="w", **pad)
+            names = ttk.Frame(self)
+            names.grid(row=3, column=1, sticky="w", **pad)
+            self.name = tk.StringVar()
+            e = ttk.Entry(names, textvariable=self.name, width=26)
+            e.pack(side="left")
+            e.bind("<Return>", lambda _e: self.give_name())
+            Tip(e, "The name the game shows for every board of the chosen type once your package is chosen "
+                   "(for example \"Element Alpine\"). Empty: the game's own names.")
+            b = ttk.Button(names, text="Name all these boards", command=self.give_name)
+            b.pack(side="left", padx=(6, 0))
+            Tip(b, "Give every board of the chosen type this name (all riders).")
+
+            self.what = ttk.Label(self, text="", foreground="#555", wraplength=420)
+            self.what.grid(row=4, column=0, columnspan=2, sticky="w", padx=10, pady=(6, 2))
+            self.done = ttk.Label(self, text="", foreground="#b06000", wraplength=420)
+            self.done.grid(row=5, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 4))
+
+            buttons = ttk.Frame(self)
+            buttons.grid(row=6, column=0, columnspan=2, sticky="e", padx=10, pady=(4, 10))
+            b = ttk.Button(buttons, text="Choose picture and import...", command=self.do_import)
+            b.pack(side="left", padx=(0, 6))
+            Tip(b, "Pick your picture: it goes on the chosen picture of every board of the chosen type.")
+            b = ttk.Button(buttons, text="Undo for these boards", command=self.undo)
+            b.pack(side="left", padx=(0, 6))
+            Tip(b, "Put the game's own picture back on the chosen picture of every board of the chosen type.")
+            ttk.Button(buttons, text="Close", command=self.destroy).pack(side="left")
+            self.bind("<Escape>", lambda e: self.destroy())
+            self.update_text()
+            place_dialog(self, master)
+
+        def picture_name(self):
+            return dict(self.PICTURES)[self.tag.get()].lower()
+
+        def update_text(self):
+            board_type = self.board_type.get()
+            self.what.config(text="Replaces the %s of all %d %s boards." % (
+                self.picture_name(), len(self.app.boards_of_type(board_type)), board_type))
+            # The name these boards share, if they all have the same one.
+            given = {self.app.names.get(r.item, "") for r in self.app.boards_of_type(board_type)}
+            self.name.set(given.pop() if len(given) == 1 else "")
+
+        def give_name(self):
+            board_type, name = self.board_type.get(), self.name.get().strip()
+            count = self.app.name_boards(board_type, name)
+            if name:
+                text = "All %d %s boards are called \"%s\" in the game." % (count, board_type, name)
+            else:
+                text = "All %d %s boards have the game's own names again." % (count, board_type)
+            self.done.config(text=text)
+
+        def do_import(self):
+            board_type, name = self.board_type.get(), self.picture_name()
+            path = filedialog.askopenfilename(
+                parent=self, title="Your picture for the %s of every %s board" % (name, board_type),
+                initialdir=self.app.last_dir("import_dir"), filetypes=IMAGE_TYPES)
+            if not path:
+                return
+            self.app.remember("import_dir", os.path.dirname(path))
+            try:
+                rgba = read_picture(path)
+            except Exception as e:
+                messagebox.showerror(TOOL_NAME, "%s could not be read:\n%s" % (os.path.basename(path), e),
+                                     parent=self)
+                return
+            count = self.app.put_on_boards(board_type, self.tag.get(), rgba)
+            self.done.config(text="%s is now the %s of %d %s boards." % (os.path.basename(path), name, count,
+                                                                          board_type))
+
+        def undo(self):
+            board_type, name = self.board_type.get(), self.picture_name()
+            count = self.app.take_off_boards(board_type, self.tag.get())
+            self.done.config(text="The game's own %s is back on %d %s boards." % (name, count, board_type)
+                             if count else "None of the %s boards has a %s of yours." % (board_type, name))
 
     class App:
         def __init__(self, root):
@@ -318,12 +456,21 @@ def run_window(initial_disc):
             self.name_item = None
             self._photo = None
 
-            root.title(TOOL_NAME)
+            self.version = updates.current_version(HERE)     # None: a development copy
+            root.title(TOOL_NAME + (" " + self.version if self.version else ""))
             root.geometry("1240x800")
             root.minsize(1040, 640)
 
-            top = ttk.Frame(root, padding=(8, 6))
+            top = self.topbar = ttk.Frame(root, padding=(8, 6))
             top.pack(fill="x")
+            # Shown when a newer version is out (check_for_update).
+            self.update_bar = tk.Frame(root, background="#fff4d6", padx=8, pady=4)
+            self.update_label = tk.Label(self.update_bar, text="", background="#fff4d6")
+            self.update_label.pack(side="left")
+            for text, command in (("Not now", self.hide_update), ("What's new", self.show_release),
+                                  ("Update now", self.install_update)):
+                ttk.Button(self.update_bar, text=text, command=command).pack(side="right", padx=(6, 0))
+            self.release = None
             b = ttk.Button(top, text="Open game disc...", command=self.ask_disc)
             b.pack(side="left")
             Tip(b, TIPS["disc"])
@@ -411,14 +558,15 @@ def run_window(initial_disc):
 
             grid = ttk.Frame(right)            # two rows of three, all the same width, in line
             grid.pack(anchor="w", pady=(6, 4))
-            self.b_png = ttk.Button(grid, text="Export PNG...", command=lambda: self.export(".png"))
-            self.b_dds = ttk.Button(grid, text="Export DDS...", command=lambda: self.export(".dds"))
+            self.b_png = ttk.Button(grid, text="Export PNG...", command=self.export)
             self.b_all = ttk.Button(grid, text="Export all here...", command=self.export_many)
+            self.b_rev = ttk.Button(grid, text="Undo import", command=self.revert)
             self.b_imp = ttk.Button(grid, text="Import...", command=self.do_import)
             self.b_dir = ttk.Button(grid, text="Import folder...", command=self.import_folder)
-            self.b_rev = ttk.Button(grid, text="Undo import", command=self.revert)
-            for n, (b, tip) in enumerate(((self.b_png, "png"), (self.b_dds, "dds"), (self.b_all, "all"),
-                                          (self.b_imp, "import"), (self.b_dir, "folder"), (self.b_rev, "undo"))):
+            self.b_brd = ttk.Button(grid, text="Import to all boards...", command=self.import_board_type)
+            for n, (b, tip) in enumerate(((self.b_png, "png"), (self.b_all, "all"), (self.b_rev, "undo"),
+                                          (self.b_imp, "import"), (self.b_dir, "folder"),
+                                          (self.b_brd, "boards"))):
                 b.grid(row=n // 3, column=n % 3, sticky="ew", padx=(0, 6), pady=(0, 4))
                 Tip(b, TIPS[tip])
             for c in range(3):
@@ -440,6 +588,7 @@ def run_window(initial_disc):
             self.update_status()
             root.protocol("WM_DELETE_WINDOW", self.on_close)
             self.apply_layout(self.settings.get("layout") or DEFAULT_LAYOUT)
+            root.after(1500, self.check_for_update)
             disc = initial_disc or self.settings.get("disc") or find_disc_from_settings(HERE)
             if disc and os.path.exists(disc):
                 root.after(100, lambda: self.load_disc(disc))
@@ -739,8 +888,8 @@ def run_window(initial_disc):
             tex = bool(self.current and self.current[0] != "group" and self.current[1] is not None)
             many = bool(self.current)
             changed = tex and self.current[1] in self.edits.get(self.current[0], {})
-            for b, on in ((self.b_png, tex), (self.b_dds, tex), (self.b_imp, tex), (self.b_rev, changed),
-                          (self.b_all, many), (self.b_dir, bool(self.catalog))):
+            for b, on in ((self.b_png, tex), (self.b_imp, tex), (self.b_rev, changed),
+                          (self.b_all, many), (self.b_dir, bool(self.catalog)), (self.b_brd, bool(self.catalog))):
                 b.state(["!disabled"] if on else ["disabled"])
             self.c_orig.state(["!disabled"] if changed else ["disabled"])
 
@@ -1349,20 +1498,17 @@ def run_window(initial_disc):
             self.settings[key] = folder
             save_settings(self.settings)
 
-        def export(self, ext):
+        def export(self):
             p = self.picture()
             if not p:
                 return
             rgba, tex, ref, _ = p
             path = filedialog.asksaveasfilename(
-                title="Export picture", initialdir=self.last_dir("export_dir"), initialfile=export_name(ref, tex) + ext,
-                defaultextension=ext, filetypes=[("PNG", "*.png")] if ext == ".png" else [("DDS", "*.dds")])
+                title="Export picture", initialdir=self.last_dir("export_dir"),
+                initialfile=export_name(ref, tex) + ".png", defaultextension=".png", filetypes=[("PNG", "*.png")])
             if not path:
                 return
             self.remember("export_dir", os.path.dirname(path))
-            if ext == ".dds" and self.edits.get(ref.target, {}).get(self.current[1]) is not None \
-                    and not self.show_original.get():
-                tex = tex.replaced(rgba)
             try:
                 save_picture(rgba, tex, path)
             except OSError as e:
@@ -1457,6 +1603,133 @@ def run_window(initial_disc):
             if bad:
                 lines.append("%d could not be read:\n  %s" % (len(bad), "\n  ".join(bad[:5])))
             messagebox.showinfo(TOOL_NAME, "\n\n".join(lines))
+
+        # ---- updates ------------------------------------------------------------------
+        # A released copy looks for a newer release on GitHub once a day, in the
+        # background; a development copy (no version.txt) never does.
+        def check_for_update(self, force=False):
+            today = time.strftime("%Y-%m-%d")
+            if not self.version or (not force and self.settings.get("update_checked") == today):
+                return
+            self.settings["update_checked"] = today
+            save_settings(self.settings)
+            found = {}
+
+            def work():
+                try:
+                    found["release"] = updates.latest_release()
+                except updates.UpdateError:
+                    found["release"] = None    # offline: tried again tomorrow
+
+            def wait():
+                if worker.is_alive():
+                    self.root.after(300, wait)
+                    return
+                r = found.get("release")
+                if r and updates.is_newer(r["version"], self.version):
+                    self.release = r
+                    self.update_label.config(text="Version %s of the texture tool is out (you have %s)."
+                                                 % (r["version"], self.version))
+                    self.update_bar.pack(fill="x", after=self.topbar)
+
+            worker = threading.Thread(target=work, daemon=True)
+            worker.start()
+            self.root.after(300, wait)
+
+        def hide_update(self):
+            self.update_bar.pack_forget()
+
+        def show_release(self):
+            import webbrowser
+            webbrowser.open(self.release["page"] if self.release else updates.RELEASES_PAGE)
+
+        def install_update(self):
+            r = self.release
+            if not r or not messagebox.askyesno(
+                    TOOL_NAME, "Download version %s and put it in place of this one?\n\nYour settings are kept. "
+                               "Save your work first: the tool starts again afterwards." % r["version"]):
+                return
+            self.update_label.config(text="Downloading version %s..." % r["version"])
+            self.root.config(cursor="watch")
+            result = {}
+
+            def work():
+                try:
+                    updates.install(r, HERE)
+                except Exception as e:
+                    result["error"] = str(e)
+
+            def wait():
+                if worker.is_alive():
+                    self.root.after(300, wait)
+                    return
+                self.root.config(cursor="")
+                if "error" in result:
+                    self.update_label.config(text="The update did not work: %s" % result["error"])
+                    return
+                messagebox.showinfo(TOOL_NAME,
+                                    "Version %s is installed. The tool starts again now." % r["version"])
+                import subprocess
+                subprocess.Popen([sys.executable, os.path.join(HERE, "texturetool.py")], cwd=HERE)
+                self.on_close()
+
+            worker = threading.Thread(target=work, daemon=True)
+            worker.start()
+            self.root.after(300, wait)
+
+        # ---- one picture on every board of a type ----------------------------------------
+        def boards_of_type(self, board_type):
+            """Every rider's board file of this type (Alpine, Freestyle or BX), as
+            the game's own board list gives it."""
+            return [r for r in self.catalog.refs if r.kind == "board" and r.board_type == board_type]
+
+        def import_board_type(self):
+            if self.catalog:
+                BoardTypeDialog(self.root, self)
+
+        def put_on_boards(self, board_type, tag, rgba):
+            """Puts the picture `rgba` on texture `tag` ("bord" or "bd_g") of every
+            board of `board_type`. Returns how many boards it went on."""
+            done = []
+            for ref in self.boards_of_type(board_type):
+                bank = self.catalog.bank(ref.target)
+                for i, tex in enumerate(bank.textures):
+                    if tex.tag == tag:
+                        picture, note = fit_picture(rgba, tex)
+                        self.edits.setdefault(ref.target, {})[i] = picture
+                        self.notes[(ref.target, i)] = note
+                        done.append(ref.target)
+            self.show_original.set(False)
+            self.changed_all(set(done))
+            return len(done)
+
+        def name_boards(self, board_type, name):
+            """The name the game shows for every board of `board_type` ("" puts the
+            game's own names back). Returns how many boards."""
+            refs = self.boards_of_type(board_type)
+            for ref in refs:
+                if name:
+                    self.names[ref.item] = name
+                else:
+                    self.names.pop(ref.item, None)
+            self.update_name()                 # the name box of the board selected, if it is one of them
+            return len(refs)
+
+        def take_off_boards(self, board_type, tag):
+            """The game's own picture back on texture `tag` of every board of
+            `board_type`. Returns how many boards had one of yours."""
+            done = []
+            for ref in self.boards_of_type(board_type):
+                bank = self.catalog.bank(ref.target)
+                mine = self.edits.get(ref.target, {})
+                for i, tex in enumerate(bank.textures):
+                    if tex.tag == tag and i in mine:
+                        del mine[i]
+                        done.append(ref.target)
+                if not mine:
+                    self.edits.pop(ref.target, None)
+            self.changed_all(set(done))
+            return len(done)
 
         def revert(self):
             if not self.current or self.current[0] == "group" or self.current[1] is None:

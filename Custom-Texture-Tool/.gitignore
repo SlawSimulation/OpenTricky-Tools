@@ -2,3 +2,5 @@
 texturetool-settings.json
 output/
 __pycache__/
+# Written into the released zips only: a git copy is a development copy.
+version.txt

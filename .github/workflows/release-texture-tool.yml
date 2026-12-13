@@ -30,6 +30,8 @@ jobs:
           cp -r Custom-Texture-Tool/. "dist/$NAME/"
           find "dist/$NAME" -name __pycache__ -type d -prune -exec rm -rf {} +
           rm -f "dist/$NAME/.gitignore"
+          # The version, for the tool's update check (a git copy has none and never updates).
+          echo "$VERSION" > "dist/$NAME/version.txt"
           # Windows line endings for the .cmd files, so they run on double-click.
           find "dist/$NAME" -name "*.cmd" -exec perl -pi -e 's/\r?\n/\r\n/' {} +
           (cd dist && zip -qr "$NAME.zip" "$NAME")
