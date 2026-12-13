@@ -27,7 +27,9 @@ MODEL_FILE_RIDER = {"mmm": "zz_mmm"}
 # these riders' (and their boards for the Freestyle board), so they are shown
 # on them. A picture they lack (Mallora has only a suit) is the stand-in's.
 STAND_IN = {"anette": "kaori", "mallora": "elise"}
-STAND_IN_BOARD = "Freestyle"
+# Boards the game's board list gives no type (Anette's, Mallora's, Mix Master
+# Mike's): shown on the board they were made for.
+BOARD_TYPE_OF_RIDER = {"anette": "Freestyle", "mallora": "Freestyle", "mmm": "Freestyle"}
 PART_LABELS = {"Body": "Body", "Face": "Face", "Eyes": "Eyes", "Goggles": "Goggles", "Head": "Head"}
 MATERIAL_BANK = {"suit": "suit", "boot": "boot", "head": "head", "helm": "helm", "bord": "bord"}
 
@@ -124,7 +126,7 @@ class ModelLibrary:
         rider = ref.rider or ""
         if ref.kind == "board":
             data = files.get("board.mxf")
-            board_type = STAND_IN_BOARD if rider in STAND_IN else ref.board_type
+            board_type = ref.board_type or BOARD_TYPE_OF_RIDER.get(rider, "")
             shape = BOARD_SHAPES.get(board_type or "", "Al")
             if data is None:
                 return None, "The board model (data/char/brdxbx.big) is not on this disc."
@@ -134,6 +136,8 @@ class ModelLibrary:
                                        " - %s (%s)" % (ref.game_name, ref.board_type) if ref.game_name else "")
             if rider in STAND_IN:
                 title += " - on %s's Freestyle board" % rider_name(STAND_IN[rider])
+            elif not ref.board_type and board_type:
+                title += " - %s board" % board_type
             return (Scene(title, parts, "board"), None) if parts else (None, "The board model could not be read.")
 
         model_rider = STAND_IN.get(rider, rider)

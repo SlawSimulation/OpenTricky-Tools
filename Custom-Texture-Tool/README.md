@@ -61,7 +61,17 @@ The 3D View needs two more Python libraries, PyOpenGL and pyopengltk; `texture-t
 3. **Import folder...** and pick that folder: every picture you changed comes in at once; the ones you did not change are skipped.
 4. Give each outfit or board its name, then **Save As...** once: one folder, one `texture.json`, one `.xsh` for each game file you changed.
 
-**Export DDS...** gives the texture as the game stores it (DXT1/DXT3 kept as they are). Importing a DDS works too (DXT1/3/5 or 32-bit).
+### One picture on every board of a type
+
+**Import to all boards...** puts one picture on every board of a type, for every rider at once:
+
+1. Pick the **board type**: Alpine, Freestyle or BX (the window shows how many boards each has).
+2. Pick the **picture**: the board or its gloss.
+3. **Choose picture and import...**: your picture goes on that picture of every board of that type.
+
+4. **Name in the game**, then **Name all these boards**: every board of that type gets that name in the game (for example "Element Alpine"). Leave it empty to put the game's own names back.
+
+The window stays open: switch to **Board gloss** and import again, then to the other types. **Undo for these boards** puts the game's own picture back on the chosen picture of every board of the chosen type. The board types are the game's own (from its board list); Anette's, Mallora's and Mix Master Mike's boards have none, so they are left alone.
 
 ### Where to save
 
@@ -70,6 +80,12 @@ A package of only skins goes in `mods\skins`, only boards in `mods\boards`, only
 Head and helmet pictures are the rider's for every outfit, so they are offered on all of that rider's outfits.
 
 Some pictures are the very same picture in several places (board 12, the UBERBOARD, is one picture for every rider; some normal and gloss maps are shared too). The tool says so when you import one: while the package is in use, those places change too.
+
+## Updates
+
+A downloaded copy of the tool looks for a new version once a day when it starts (on GitHub, in the background; nothing is sent). When there is one, a yellow bar says so: **Update now** downloads it and puts it in place of this one (your settings are kept), then starts the tool again; **What's new** opens the release page; **Not now** hides the bar until the next day.
+
+A copy from git (no `version.txt`, which only the released zips have) never checks or updates itself, so work in progress is never overwritten.
 
 ## The package
 
@@ -103,4 +119,4 @@ Add `--disc <your disc image>` if the tool has not been opened with it before.
 
 - The game side is in [OpenTricky](https://github.com/SlawSimulation/OpenTricky/tree/custom-texture-support): `port/src/customtextures.c` (packages, choices, the R3 lists on the outfit and board screens) with `xboxrecomp/src/nv2a/nv2a_modtex.c` (the swap). The R3 list itself is the custom maps' one (`port/src/custommaps.c`, shared through `port/src/r3menu.h`). The comments in those files explain each hook and address.
 - Textures are replaced as they are sent to the GPU, matched by the FNV-1a 64 key of the game's level-0 bytes: the same key as the HD texture packs (`nv2a_hdtex.c`, `port/tools/hdtex_index.py`). After a choice changes, the texture cache is dropped once so the rider on screen picks it up.
-- `lib/` holds the format code: `gamedisc.py` (Xbox disc images), `archives.py` (BIGF / c0fb archives, RefPack), `shpx.py` (SHPX banks: every bank of the disc reads and writes back byte for byte), `dds.py`, `catalog.py` (what each texture is), `package.py`, `mxf.py` (the game's models: the layout is described at the top of the file) and `models.py` (which model and which texture files go with a skin or a board). The 3D View is `viewer3d.py` (OpenGL).
+- `lib/` holds the format code: `gamedisc.py` (Xbox disc images), `archives.py` (BIGF / c0fb archives, RefPack), `shpx.py` (SHPX banks: every bank of the disc reads and writes back byte for byte), `dds.py`, `catalog.py` (what each texture is), `package.py`, `updates.py` (the update check), `mxf.py` (the game's models: the layout is described at the top of the file) and `models.py` (which model and which texture files go with a skin or a board). The 3D View is `viewer3d.py` (OpenGL).
